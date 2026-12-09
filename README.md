@@ -1,11 +1,40 @@
 # Zulu Assistant
 
-**A person approves before an agent merges, pushes, deploys or sends.**
-When one of your Claude Code or Codex agents reaches something that can't be taken back, the command
-doesn't run. It waits on your board with the exact command, folder and agent, and one click lets that
-exact call run once, with a receipt on the task. Around the gate is a local ops board for the Mac that
-runs your automations: it watches every LaunchAgent, container, cron line and endpoint, shows your live
-agent sessions next to them, heals what it safely can and escalates the rest to you.
+Guardrails and mission control for Claude Code and Codex on your Mac.
+
+**Your agents do the work. Anything irreversible waits for you.**
+
+<sub>For the actions your policy covers, in Claude Code and Codex sessions with the hook installed.</sub>
+
+**What it is.** An operations layer for a standing team of AI agents on your Mac. It is not an agent
+itself. It runs Claude Code and Codex sessions as long-lived residents, each with its own project and
+its own saved state, and coordinates them through a task ledger and messages between agents instead of
+one chat window. A master agent hands out the work; you see all of it on one board, next to the Mac's
+scheduled jobs, containers and endpoints.
+
+What sets it apart is Guardrails. In Claude Code and Codex sessions with the hook installed, the
+actions your policy lists (merges, pushes, deploys, sends, writes to live systems, deletes) are held by
+a hook that decides outside the agent's own judgment. They wait on the board for your decision, run
+once, and leave a receipt on the task. Gemini CLI sessions can run as residents too, but nothing they
+do is held. Around it: an optional push to your phone when something waits for you, and after a reboot
+the board retries the session restores that failed.
+
+**Next to a desktop agent app.** The Claude desktop app and the Codex app let you run several sessions
+of that vendor's agent in parallel, each in its own copy of the project if you want, and review the
+changes; Codex can also run tasks on a schedule. They are the simpler way to start and run on more than
+macOS. Zulu sits a level up, for one owner running operations every day across several projects and
+both engines, with a held decision and a receipt for the hard-to-undo actions your policy covers. The
+cost is setup: it is macOS only and runs from the terminal.
+
+**Try it first:** `./install.sh --demo` from a clone runs a synthetic fleet with a held deploy on
+:3210. Nothing on your Mac is touched. Then pick a door:
+
+- **Put a gate on your agents.** `./install.sh --guardrails`: the board, the task ledger and the hook.
+  No cmux, no fleet, nothing that costs money. For anyone running Claude Code today:
+  [docs/QUICKSTART-GUARDRAILS.md](docs/QUICKSTART-GUARDRAILS.md).
+- **See your whole fleet.** The default install starts with the board: your sessions and what you
+  choose to watch. Add the gate, then Mission Control, residents and the shared brain when you want
+  them: [Quickstart](#quickstart).
 
 [![CI](https://github.com/zulu-assistant/zulu-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/zulu-assistant/zulu-assistant/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-00d900.svg)](LICENSE)
@@ -14,25 +43,26 @@ agent sessions next to them, heals what it safely can and escalates the rest to 
 
 Website: [https://zuluassistant.com](https://zuluassistant.com)
 
-## Guardrails: a human gate and a receipt for every irreversible action
+## Guardrails: a human gate and a receipt for the actions your policy covers
 
-![Guardrails: an agent's production deploy is held, waits on the board with the exact command, one click approves it, it runs once and the task keeps the receipt](docs/media/guardrails.gif)
+![Guardrails: an agent's production deploy is held, waits on the board with the exact command, it is approved and confirmed, it runs once and the task keeps the receipt](docs/media/guardrails.gif)
 
 <sub>Recorded in demo mode (`./install.sh --demo`): a scripted agent, every name synthetic. The captions were added for the recording.</sub>
 
 If Zulu is useful to you, a [star on GitHub](https://github.com/zulu-assistant/zulu-assistant) helps others find it.
 
 Your agents work on their own, until they reach something that can't be taken back: a merge, a push to
-`main`, a deploy, a script's `--commit` run, a message sent, a store write, a delete outside the
+`main`, a deploy, a script's `--commit` run, a message sent, a write to a live system, a delete outside the
 working tree. Then **the command doesn't run.** It waits for you on the board, showing the exact
 command, folder and agent. The phone opens the same board page over your tailnet, and a push can ring
-it; you decide with a click on that page. One approval lets that exact call run **once**,
-and the task keeps a receipt of the attempt, your decision and the release (the agent reports how the
-run went).
+it; you decide on that page, and approving takes a second click to confirm. One approval lets that
+exact call run **once**, and the task keeps a receipt of the attempt, your decision and the release
+(the agent reports how the run went).
 
-- **Enforced by the system, not the model's judgment:** a hook in every Claude Code and Codex session.
-  It fails closed: board down means gated calls are denied.
-- **Single-use approvals** bound to the exact command (or the tool's whole input). An approval can't be
+- **Enforced by the system, not the model's judgment:** a hook in each Claude Code and Codex session
+  you install it for. It fails closed: board down means gated calls are denied. Gemini sessions are
+  outside it.
+- **Single-use approvals** bound to the exact command (or the tool's whole input). An approval is not
   reused or stretched to a different command.
 - **A program go**, when you want one: approve a task's plan once, and its routine merges and local
   service loads run without a tap. Each still leaves a receipt.
@@ -41,9 +71,6 @@ run went).
   (`scripts/guardrails-install.sh --apply --codex`, since 1.3.2), and a held MCP tool call there can
   still meet that prompt. See [docs/GUARDRAILS.md](docs/GUARDRAILS.md)
   and [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
-
-Only want the gate? `./install.sh --guardrails` installs the board, the ledger and the hook, and nothing
-else: [docs/QUICKSTART-GUARDRAILS.md](docs/QUICKSTART-GUARDRAILS.md).
 
 ## The board
 

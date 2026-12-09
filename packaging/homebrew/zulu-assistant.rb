@@ -2,7 +2,7 @@
 # `zulu` launcher; the app itself lives in a git clone (default ~/zulu-assistant)
 # because it writes data/ and overlay/ next to its code.
 class ZuluAssistant < Formula
-  desc "Local ops board and agent workforce for the Mac that runs your automations"
+  desc "Operations layer for Claude Code and Codex agents, with approval guardrails"
   homepage "https://github.com/zulu-assistant/zulu-assistant"
   url "https://github.com/zulu-assistant/zulu-assistant/archive/refs/tags/v1.2.0.tar.gz"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000" # filled at release
