@@ -51,7 +51,9 @@
       ${r.back ? '<span class="chip att-back" title="a snooze ran out; this is waiting again"><span aria-hidden="true">↺</span>BACK</span>' : ''}
     </div>`;
     let body = '';
-    if (r.kind === 'block') body = questionHtml(r, o);
+    // #963 PR 2a (MC's R1): a block row is the question, not the task row, so the recommendation lines go under it
+    // (the same renderer and the same brief field as every task row)
+    if (r.kind === 'block') body = questionHtml(r, o) + o.recommendationHtml((o.tasks.get(r.task) || {}).rec, o.esc);
     else {
       const v = rowTask(o.tasks.get(r.task), r);
       body = v ? o.taskRow(v.task, { hideAsk: v.hideAsk }) : '<div class="dp-q dp-q-out">the task is not in this page\'s reading yet: reload</div>';
@@ -63,15 +65,28 @@
    * view = payload.decide; tasks = Map(id → summary brief); o.taskRow(t, { hideAsk }) → html;
    * o.workspaceHtml = BoardDecide.workspaceHtml. → { html, header, count }
    */
-  function renderPage(view, tasks, opts = {}) {
-    const o = { esc: defEsc, openQuestions: new Set(), fullText: new Map(), results: new Map(), phone: false, taskRow: () => '', workspaceHtml: () => '', ...opts, tasks };
-    const rows = view?.rows || [];
-    const legend = `<div class="dp-legend">${Object.values(KIND).map((k) => `<span><span aria-hidden="true">${k.glyph}</span> ${k.text}</span>`).join('')}<span>cost = weight × priority × hours</span></div>`;
-    const html = rows.length ? rows.map((r) => rowHtml(r, o)).join('') + legend : '<div class="att-none">⛨ nothing waits on you</div>';
-    return { html, header: headerText(view), count: rows.length };
+  /** #906, the stale list (?decide=1&stale=1): only rows that waited `staleHours` or longer, oldest first. Pure. */
+  function staleRows(view) {
+    const h = view?.staleHours;
+    if (!(h > 0)) return [];
+    return (view?.rows || []).filter((r) => r.hours >= h).sort((a, b) => b.hours - a.hours || a.task - b.task);
+  }
+  function staleHeader(view, n) {
+    const parts = [`${n} waiting longer than ${age(view?.staleHours)}`, `${view?.count || 0} waiting in all`];
+    if (view?.snoozedCount) parts.push(`⏾ ${view.snoozedCount} snoozed`);
+    return parts.join(' · ');
   }
 
-  const api = { renderPage, headerText, rowTask, KIND };
+  function renderPage(view, tasks, opts = {}) {
+    const o = { esc: defEsc, openQuestions: new Set(), fullText: new Map(), results: new Map(), phone: false, stale: false, taskRow: () => '', workspaceHtml: () => '', recommendationHtml: () => '', ...opts, tasks };
+    const rows = o.stale ? staleRows(view) : view?.rows || [];
+    const legend = `<div class="dp-legend">${Object.values(KIND).map((k) => `<span><span aria-hidden="true">${k.glyph}</span> ${k.text}</span>`).join('')}<span>${o.stale ? 'oldest first' : 'cost = weight × priority × hours'}</span></div>`;
+    const none = o.stale ? `<div class="att-none">⛨ nothing has waited longer than ${o.esc(age(view?.staleHours))}</div>` : '<div class="att-none">⛨ nothing waits on you</div>';
+    const html = rows.length ? rows.map((r) => rowHtml(r, o)).join('') + legend : none;
+    return { html, header: o.stale ? staleHeader(view, rows.length) : headerText(view), count: rows.length };
+  }
+
+  const api = { renderPage, headerText, rowTask, staleRows, KIND };
   root.BoardDecidePage = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

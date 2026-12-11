@@ -28,6 +28,16 @@ test('POLICY.md\'s gates block is exactly what policy.json renders (both skins: 
   assert.equal(withBlock(md, 'X'.repeat(0) + renderPolicy(JSON.parse(read('examples/policy.json')))), md);   // idempotent
 });
 
+test('#981: the container rules render with their condition, and an object list entry never as [object Object]', () => {
+  const out = renderPolicy({ classes: [{ id: 'deploy', label: 'D', rules: [{ bin: 'docker', when: 'containerLifecycle', exceptTriageRestart: true }] },
+    { id: 'container-exec', label: 'C', rules: [{ bin: 'podman', when: 'containerInside' }] }],
+  lists: { productionContainers: ['prod-mail'], productionCompose: [{ project: 'mailstack', folder: '/srv/mail stack', containers: ['stack-web', 'stack-db'] }] } });
+  assert.match(out, /- `docker` that stops, removes, rebuilds or brings up a listed production container or stack \(not the one plain restart by the proven triage job\)\n/);
+  assert.match(out, /- `podman` that runs something inside, copies to or from, or reads the environment of a listed production container or stack\n/);
+  assert.match(out, /- @productionCompose: `mailstack` in `\/srv\/mail stack` \(`stack-web`, `stack-db`\)/);
+  assert.doesNotMatch(out, /\[object Object\]/);
+});
+
 test('installing and removing the gate hook is idempotent and leaves other hooks alone', () => {
   const tpl = JSON.parse(read('examples/claude/guardrails-hooks.json.tmpl').replace(/__REPO__/g, '/r').replace(/__NODE_BIN_DIR__/g, '/n'));
   const mine = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'other-guard' }] }] } };

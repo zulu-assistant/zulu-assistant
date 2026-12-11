@@ -50,13 +50,15 @@ case "$ENGINE" in
   gemini) ENGWORD=Gemini ;;
   *) ENGWORD=Claude ;;
 esac
-GUARD="Guardrails: a gated command (a merge, a push to main or a public remote, a deploy,
+GUARD="Edits first: change files and vault notes ONLY with your edit tool (Edit or Write; in Codex, apply_patch),
+never with an inline program (\`python3 - <<EOF\`, \`node -e\`, \`perl -i\`) or a heredoc. Such a program cannot be
+read, so when it names a gated word it is held and the owner gets a row that was never needed.
+Guardrails: a gated command (a merge, a push to main or a public remote, a deploy,
 a delete outside the repo, a send, a script's --commit/--apply form) may be held
 for the owner. Before one, run \`$ROOT/scripts/task.sh focus <id>\` as its own
 command. A call that answers \"GATE: … not run\" waits for the owner: do not retry
-or reword it; on the \"[mesh] GATE gK … APPROVED\" wake run that exact command once,
-within the approval's time (120 minutes by default). Write notes with your edit tool, not with heredocs or inline
-scripts that name gated words (those cannot be read and are held)."
+or reword it; on the \"[mesh] GATE gK … APPROVED\" wake run that exact command once and
+alone (nothing chained before or after it), within the approval's time (120 minutes by default)."
 if [[ "$ENGINE" == gemini ]]; then
   GUARD="Guardrails do NOT cover this session: the owner's gate hook does not run in Gemini, so nothing you run is
 held for the owner or receipted. Your own approval prompts stay on (approval mode default); never ask to be started

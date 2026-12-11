@@ -64,6 +64,16 @@ Zulu Assistant runs AI coding agents on **your own Mac, under your own user acco
     - The owner's name still needs the decision token, and is not accepted from a process an agent session is behind. What that does not cover: a process with no agent session behind it that has read the token can still sign a message as you. Closing that needs proof of the owner (a security key or Touch ID), which is not built.
     - Dropping the messages queued for an agent needs a name the process backs: the addressee, Mission Control or you drop everything queued for it, a sender only its own. In every mode the server log and the ticker say who dropped how many, and of which kinds.
   - **What it cannot be fooled by:** an agent cannot change its own running session's start environment, or make a child count as another session.
+  - **Gemini sessions:** a Gemini resident runs as `node` and cmux keeps no session map for it, so before this its calls read as a plain terminal. Now it is named only as a last step, when no Claude or Codex session is in the chain. All of these must hold:
+    - the process runs exactly the Gemini CLI's entry file, found once at the board's start from `gemini` on its PATH (or `callerEvidence.geminiEntry`);
+    - no Node option but the CLI's own heap size is on its command line or in its start environment's `NODE_OPTIONS`: a preload (`--require`, `--import`, a loader, a debugger) could run other code in that process;
+    - it runs under the cmux app;
+    - its start environment names a workspace that the directory lists as a live Gemini agent (never Mission Control);
+    - its folder is that agent's folder.
+    - Every Gemini process in the chain names the same workspace. A proven Gemini name is that agent's own, with no other standing.
+    - If the entry cannot be found at start (no `gemini` on the board's PATH, or the CLI moved in an update), Gemini sessions are not named. The server log says so once, and the status reading's `caller.gemini` says why. A Gemini process behind a call still counts as an agent at the decision door.
+    - **Limit:** nothing the board reads ties the process to its pane. The workspace comes from the process's own start environment, as with the fallback for Claude and Codex sessions that cmux does not list. A session that can open its own pane under cmux and start the real Gemini CLI there with a planted workspace id, in that agent's folder, is named as that Gemini agent.
+    - Gemini sessions are still outside Guardrails. Nothing they run is held. This only names them.
   - **What it does not prove:** a process with no session in its chain (a background job, a plain terminal) resolves to nobody. That is never taken as "the owner". Being the owner is the decision token, and nothing else in this release.
   - **What `'on'` still leaves open:** the decision token says "someone on this machine", no more. A detached process that has read it can sign a message as the owner (`--signed`), and the words reach panes as the owner's. Gated actions still need a decision on the board page. An owner-held key is what would close this.
   - Nothing is issued to agents, so there is no per-agent secret to steal, and a restored session needs nothing given back.

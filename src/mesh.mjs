@@ -582,21 +582,29 @@ export async function deliverNow(agent, line, { wake = false, run = cmux, sleep 
     return { queued: d.queue + shown, state };
   }
 
-  const sent = await run(['send', '--workspace', ws, '--', line]);
-  if (sent.err) return { queued: `send failed: ${sent.err.slice(0, 100)}` };
-  await sleep(300);
-  const key = await run(['send-key', '--workspace', ws, 'enter']);
-  if (key.err) return { queued: `enter failed: ${key.err.slice(0, 100)}` };
-  // if the line is still sitting in the input box (TUI swallowed the first
-  // Enter), press Enter once more
-  await sleep(1500);
-  const after = await run(['read-screen', '--workspace', ws]);
-  const c = classifyScreen(after.out, { vendor: agent.vendor });
-  if (c.state === 'draft' && line.startsWith(c.draft.slice(0, 20))) {
-    await run(['send-key', '--workspace', ws, 'enter']);
-  }
-  return { delivered: true, state };
+  // #962 PR 2 (MC's A3): counted from the first keystroke to the last Enter, so the board never ends itself between
+  // "text sent" and "Enter sent" (that would leave a draft in the agent's pane)
+  typing += 1;
+  try {
+    const sent = await run(['send', '--workspace', ws, '--', line]);
+    if (sent.err) return { queued: `send failed: ${sent.err.slice(0, 100)}` };
+    await sleep(300);
+    const key = await run(['send-key', '--workspace', ws, 'enter']);
+    if (key.err) return { queued: `enter failed: ${key.err.slice(0, 100)}` };
+    // if the line is still sitting in the input box (TUI swallowed the first
+    // Enter), press Enter once more
+    await sleep(1500);
+    const after = await run(['read-screen', '--workspace', ws]);
+    const c = classifyScreen(after.out, { vendor: agent.vendor });
+    if (c.state === 'draft' && line.startsWith(c.draft.slice(0, 20))) {
+      await run(['send-key', '--workspace', ws, 'enter']);
+    }
+    return { delivered: true, state };
+  } finally { typing -= 1; }
 }
+let typing = 0;
+/** #962 PR 2 (MC's A3): deliveries typing into a pane right now (deliverNow; the context autopilot's command uses it). */
+export const typingInFlight = () => typing;
 
 // ---- outbox --------------------------------------------------------------------
 
@@ -682,6 +690,9 @@ function withOutbox(file, fn) {
 }
 const outboxKey = (m) => `${m.to}\u0000${m.queuedAt}\u0000${m.line}`;
 const draining = new Set();
+/** #962 PR 2 (MC's A2, A3): outbox drains running now, and a promise for every outbox write queued so far. Reads only. */
+export const drainsInFlight = () => draining.size;
+export const outboxIdle = () => Promise.all([...outboxChains.values()]).then(() => {}, () => {});
 
 /**
  * One pass over queued messages. Returns {delivered, expired, dropped, still}.
@@ -740,7 +751,9 @@ export async function drainOutbox({ file = OUTBOX_FILE, now = Date.now(), resolv
 // comment must not swallow it: an agent that never hears it goes on waiting for nothing, or acts.
 // It carries `ref` ({ gate } or { approval: true }) so the drain can drop it once that was decided.
 export const HOLD_KIND = 'hold';
-export const NEVER_SUPERSEDED = new Set(['approval', 'done', 'decision', 'gate', 'context', HOLD_KIND]);
+// 'duty' (#964): a reminder Mission Control set for itself, kept by the board; a later message must not replace it
+// 'landing' (#962 PR 2): the landing chain's last word on a landing (live, stopped, superseded); never replaced
+export const NEVER_SUPERSEDED = new Set(['approval', 'done', 'decision', 'gate', 'context', HOLD_KIND, 'duty', 'landing', 'parked']);
 export function enqueue(msg, file = OUTBOX_FILE) {
   return withOutbox(file, async () => {
     let box = await readOutbox(file);

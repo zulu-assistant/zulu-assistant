@@ -43,13 +43,15 @@ export function attentionItems(tasks, { isOwner = (x) => x === 'owner' } = {}) {
     const since = t.updated_at || null;
     for (const g of t.gates || []) {
       if (g.status && g.status !== 'pending') continue;
-      out.push({ id: `gate:${t.id}:${g.id}`, kind: 'gate', task: t.id, gate: g.id, label: g.label || g.cls || 'gate', since: g.requested_at || since, ...(g.context?.length ? { context: g.context } : {}) });
+      out.push({ id: `gate:${t.id}:${g.id}`, kind: 'gate', task: t.id, gate: g.id, label: g.label || g.cls || 'gate', since: g.requested_at || since, ...(g.context?.length ? { context: g.context } : {}),
+        ...(g.avoidable ? { avoidable: g.avoidable } : {}) });   // #904: likely not needed (a note; still a decision)
     }
     if (t.status === 'needs_approval' && t.approval && !t.approval.decision) {
       out.push({ id: `decision:${t.id}`, kind: 'decision', task: t.id, label: t.approval.policy_item || 'approval', since: t.approval.requested_at || since });
     }
     if (t.status === 'blocked' && blockedOnOwner(t, isOwner)) {
-      out.push({ id: `block:${t.id}`, kind: 'block', task: t.id, label: 'blocked on you', since });
+      // #906: the wait starts when the task went into blocked, not at its last comment
+      out.push({ id: `block:${t.id}`, kind: 'block', task: t.id, label: 'blocked on you', since: t.blocked_since || since });
     }
   }
   return out;
@@ -89,7 +91,10 @@ export function settle(state, items, now = Date.now()) {
  * `snoozed` instead. Mode 'off' ignores the state (nothing is ever snoozed).
  * → { mode, groups: [{ task, title, owner, status, items }], snoozed: [item + until/by/choice], count, snoozedCount }
  */
-export function buildAttention(tasks, state, { now = Date.now(), mode = 'on', isOwner } = {}) {
+export const STALE_HOURS = 120;   // #906: 5 days, the operating reading's p90 wait on the owner
+export const staleHoursOf = (cfg) => (Number(cfg?.staleHours) > 0 ? Number(cfg.staleHours) : STALE_HOURS);
+
+export function buildAttention(tasks, state, { now = Date.now(), mode = 'on', isOwner, staleHours = STALE_HOURS } = {}) {
   const items = attentionItems(tasks, { isOwner });
   const { state: s } = settle(mode === 'on' ? state : emptyState(), items, now);
   const byTask = new Map((tasks || []).map((t) => [t.id, t]));
@@ -98,16 +103,21 @@ export function buildAttention(tasks, state, { now = Date.now(), mode = 'on', is
   for (const it of items) {
     const z = s.snoozes[it.id];
     if (z) { snoozed.push({ ...it, title: byTask.get(it.task)?.title || '', until: z.until, by: z.by, choice: z.choice }); continue; }
-    const item = s.back[it.id] ? { ...it, back: s.back[it.id].at } : it;
+    // #906: each item's own wait in hours (from its `since`), and the row's = its oldest item's
+    const since = Date.parse(it.since);
+    const waitH = Number.isFinite(since) ? Math.max(0, Math.round(((now - since) / 36e5) * 10) / 10) : null;
+    const item = { ...it, ...(waitH != null ? { waitH } : {}), ...(s.back[it.id] ? { back: s.back[it.id].at } : {}) };
     if (!groups.has(it.task)) {
       const t = byTask.get(it.task);
-      groups.set(it.task, { task: it.task, title: t.title, owner: t.owner || null, status: t.status, ageH: t.ageH ?? 0, items: [] });
+      groups.set(it.task, { task: it.task, title: t.title, owner: t.owner || null, status: t.status, ageH: t.ageH ?? 0, waitH: null, items: [] });
     }
-    groups.get(it.task).items.push(item);
+    const g = groups.get(it.task);
+    g.items.push(item);
+    if (waitH != null) g.waitH = Math.max(g.waitH ?? 0, waitH);
   }
   const list = [...groups.values()].sort((a, b) => b.ageH - a.ageH || a.task - b.task);
   snoozed.sort((a, b) => a.until - b.until);
-  return { mode, groups: list, snoozed, count: list.reduce((k, g) => k + g.items.length, 0), snoozedCount: snoozed.length };
+  return { mode, groups: list, snoozed, count: list.reduce((k, g) => k + g.items.length, 0), snoozedCount: snoozed.length, staleHours };
 }
 
 /** Snoozed item ids per task (for the cmux pill: "+n snoozed"). */

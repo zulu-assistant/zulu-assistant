@@ -298,6 +298,8 @@ const bareFiled = new Map();       // #678: source key -> task id, once this pro
 const mcTried = new Set();         // #704: <workspace>@<cmux launch>: Mission Control gets one try per launch
 let lastPass = 0;
 let running = false;
+/** #962 PR 2 (MC's A3): a repair pass is running (it may be typing into a pane). Reads only. */
+export const healRestoreRunning = () => running;
 
 /**
  * #678: the ledger key of one bare-resident episode: the workspace and the cmux launch it dates from. The ledger

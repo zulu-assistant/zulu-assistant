@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { relayConfig, waitingItems, payloadFor, inQuiet, planRings, relayPass, relayCard, postPush } from '../src/relay.mjs';
+import { relayConfig, waitingItems, payloadFor, inQuiet, planRings, relayPass, relayCard, postPush, AVOIDABLE_RING_DELAY_MS } from '../src/relay.mjs';
 
 // Push approvals (#415). The transport is always a stub: these tests never POST anywhere.
 const SELF = { mode: 'on', url: 'http://relay.test:2586', topic: 'zulu-owner', boardUrl: 'http://board.test:3210' };
@@ -47,6 +47,23 @@ test('payload is an allow-list: never the command; fallback drops the title too;
   assert.equal(noLink.headers.Click, undefined, 'boardUrl stays explicit: no link without it');
   const appr = waitingItems([{ id: 9, title: 'T', owner: 'x', status: 'needs_approval', approval: { policy_item: 'spend > $50 for Jane Doe', requested_at: new Date(at(12)).toISOString() } }]);
   assert.equal(payloadFor(appr[0], relayConfig(FALLBACK, {})).body, 'approval · x', 'fallback: no policy text either');
+});
+
+test('pick 3 (#904 C): a likely-not-needed row rings the phone only after 2 min; withdrawn by then = no ring; other rows at once', () => {
+  assert.equal(AVOIDABLE_RING_DELAY_MS, 2 * 60e3);
+  const cfg = relayConfig(SELF, SECRETS);
+  const avoid = task({ gates: [{ ...task().gates[0], avoidable: 'program' }] });
+  const items = waitingItems([avoid]);
+  assert.equal(items[0].avoidable, 'program');
+  assert.deepEqual(planRings(items, {}, cfg, at(12, 1)).send, [], 'one minute after filing: no ring yet');
+  assert.deepEqual(planRings(items, {}, cfg, at(12, 2)).send.map((s) => s.item.key), ['t401g3'], 'two minutes after filing: the first ring');
+  // withdrawn in time: not pending, so not an item at all
+  assert.deepEqual(waitingItems([task({ gates: [{ ...task().gates[0], avoidable: 'program', status: 'withdrawn' }] })]), []);
+  // any other row rings at once, as before
+  assert.deepEqual(planRings(waitingItems([task()]), {}, cfg, at(12, 0)).send.map((s) => s.item.key), ['t401g3']);
+  // re-rings of an avoidable row that did ring are unchanged (30 min after filing)
+  const rung = { sent: { t401g3: { at: at(12, 2), first: at(12, 2), n: 1, total: 1 } } };
+  assert.deepEqual(planRings(items, rung, cfg, at(12, 31)).send.map((s) => s.ring), [2]);
 });
 
 test('quiet hours: crosses midnight; gates ring at default priority; others wait for the morning', () => {

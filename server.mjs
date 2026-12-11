@@ -3,7 +3,7 @@
 // MC_DEMO=1 swaps every collector for synthetic data (src/demo.mjs).
 import http from 'node:http';
 import os from 'node:os';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { readFile, writeFile, mkdir, stat as fsStat } from 'node:fs/promises';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -16,12 +16,16 @@ import { tailFile, getAgentFeed } from './src/collect.mjs';
 import { processAlerts, sendDigest, notify as realNotify, cmuxPassword } from './src/alerts.mjs';
 import { maybeRemediate } from './src/remediate.mjs';
 import { maybeHealCmuxBridge } from './src/heal-cmux.mjs';
-import { maybeHealFailedRestores, cmuxAppStart } from './src/heal-restore.mjs';
+import { maybeHealFailedRestores, cmuxAppStart, healRestoreRunning } from './src/heal-restore.mjs';
 import { reloadDockOnce } from './src/dock-reload.mjs';
 import { syncDemoCmux } from './src/demo-cmux.mjs';
 import { recordEvent, getEvents } from './src/events.mjs';
 import { maybeCiCostWatch } from './src/ci-cost-watch.mjs';
 import { maybeOperatingReading, computeReading } from './src/operating-reading.mjs';
+import { briefMode, buildBrief, briefDigestLines, sinceOf, readStateSync as readBriefSync, writeState as writeBriefState, maybeMorningRing, briefRangToday, briefRingPending, createFactsReader } from './src/brief.mjs';
+import { maybeRepoWatch } from './src/repo-watch.mjs';
+import { dutiesMode, dutiesPass, applyOp as dutyOp, createDutyStore, DutyError, nextSlot as dutyNext } from './src/mc-duties.mjs';
+import { nextEpisodes, overLine } from './src/run-age.mjs';
 import { readAsksMode, findAsks, askText, noteSent, settleState, readAsksState } from './src/read-asks.mjs';
 import { decideMode, decideRows, pushView, openRefusal, openWorkspace } from './src/decide-page.mjs';
 import { maybeRepoStats } from './src/repo-stats.mjs';
@@ -38,26 +42,29 @@ import { runStep as runSetupStep, demoStep as demoSetupStep, scanWatch, restartP
 import { alertsOffered } from './src/setup-alerts.mjs';
 import { buttonsOffered, browserProven, createButtons, demoButton, buttonList, lastRun as lastButtonRun, ButtonRefused } from './src/setup-buttons.mjs';
 import { conversationMode, createConversations, demoConversation, validSessionId, WHY as CONVERSATION_WHY } from './src/conversation.mjs';
+import * as TRACK from './src/track-record.mjs';
 import { allowedSource, localOnly } from './src/guard.mjs';
 import { isWrite, writeRefusal, senderTrust } from './src/request-guard.mjs';
-import { createCallerEvidence, callerSettings, doorVerdict, isLocalSource, nameVerdict, jobSenders, jobSenderVerdict } from './src/caller.mjs';
-import { createLedger, MeshError, summarize, wakeMessage, outsideTask, sourceLabel, holdOpen } from './src/tasks.mjs';
+import { createCallerEvidence, callerSettings, doorVerdict, isLocalSource, nameVerdict, jobSenders, jobSenderVerdict, resolveGeminiEntry, geminiDirectory } from './src/caller.mjs';
+import { createLedger, MeshError, summarize, wakeMessage, outsideTask, sourceLabel, holdOpen, requestOf } from './src/tasks.mjs';
 import { triageReading } from './src/triage-reading.mjs';
 import { planAsk } from './src/triage-ask.mjs';
 import { loadOptional } from './src/optional-module.mjs';
 import { createGateService } from './src/gate-service.mjs';
+import { profileFor, appProfileFor, createLandingChain, chainMode as landingMode, originUrl as landingOrigin, runStartCheck } from './src/landing-chain.mjs';
 import { createGateIntegrity, integritySettings, gatePaths, gateDirs, remoteTarget, remoteTargetReads, READ_BUDGET_MS, readRemoteRef, registrationProblems, portProblem, integrityCard, settingsProblem, settingsNote, PROJECT_SETTINGS, startSettingsScan, needsCwd, failOpenEntries, OWN_FILES, isHookCommand, hookEntries, CONFIG_HOOK, readChild, createBudget, RanOut } from './src/gate-integrity.mjs';
-import { DEFAULT_POLICY as GATE_DEFAULT_POLICY, repoSlug as gateRepoSlug } from './src/gates.mjs';
+import { DEFAULT_POLICY as GATE_DEFAULT_POLICY, repoSlug as gateRepoSlug, productionDrift } from './src/gates.mjs';
 import { decisionSurface } from './src/gate-ledger.mjs';
 import {
   liveDirectory, resolveTarget, deliverNow, enqueue, drainOutbox, dropFromOutbox, readOutbox, formatWake, validateMessage, unreadableNotices,
   reconcile, mutateAgents, listWorkspaces, readSessionMap, readRegistry, nameDrift, ensureSessionName,
   slugTitle, kickSession, classifyScreen, listGroups, generatedAnchorIds, writeJsonAtomic, OUTBOX_FILE,
-  acrossWindows, isDemoWorkspace, demoWorkspaceIds, cmux,
+  acrossWindows, isDemoWorkspace, demoWorkspaceIds, cmux, typingInFlight, drainsInFlight, outboxIdle,
 } from './src/mesh.mjs';
 import { applyChrome, applyPills, inputPrompts } from './src/chrome.mjs';
 import { hookFor, pidCheck, needsScreen, agentState, createScreenReader, parseProcStarts, observeLines, stateView, taxonomyMode } from './src/agent-state.mjs';
 import { collectContext } from './src/context.mjs';
+import { parkedMode, parkedPass, parkedText, endText, paneTargets, noticePlan } from './src/parked-panes.mjs';
 import { runAutopilot, thresholds as autopilotThresholds } from './src/context-autopilot.mjs';
 import { focusOf } from './src/gate-ledger.mjs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -66,7 +73,8 @@ import {
   demoFeed, demoLog, seedDemoLedger, demoTasksDir, DEMO_GATE,
 } from './src/demo.mjs';
 import { readStar, successMoment, toastFor, recordToast, gateMoment } from './src/star.mjs';
-import { snoozeMode, attentionItems, buildAttention, settle as settleAttention, snoozedByTask, snoozeRefusal, applySnooze, readAttentionState, writeAttentionState, itemText, SNOOZE_CHOICES } from './src/attention.mjs';
+import { snoozeMode, attentionItems, buildAttention, settle as settleAttention, snoozedByTask, snoozeRefusal, applySnooze, readAttentionState, writeAttentionState, itemText, SNOOZE_CHOICES, staleHoursOf } from './src/attention.mjs';
+import { maybeStaleList, staleDigestLines, readStateSync as readStaleSync } from './src/stale-list.mjs';
 import { maybeUpgradeCheck, readStateSync as readUpgradeState, requestAllowed, upgradePlist, versionInfo, labelPrefix, REQUEST_FILE as UPGRADE_REQUEST } from './src/upgrade.mjs';
 import { relayPass } from './src/relay.mjs';
 import { maybeGithubIntake } from './src/github-intake.mjs';
@@ -106,6 +114,57 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // Ask back office (#755) is a private lane (#797, the manifest's `withheld` list): present here, absent in the public
 // edition. Absent = its route answers 404; a file that is there and fails to load stops the board as any import would.
 const BACKOFFICE = await loadOptional(path.join(ROOT, 'src', 'backoffice.mjs'));
+// The improvement loop's lanes (#746, withheld the same way): present = its spend log's week joins the weekly reading.
+const LOOP = await loadOptional(path.join(ROOT, 'src', 'loop-lanes.mjs'));
+const loopSpend = LOOP ? async ({ from, to }) => LOOP.spendReading(LOOP.readLog(path.join(ROOT, 'data', 'improvement-loop', 'spend.jsonl')), { from, to }) : null;
+// #994: the track record per gate class (src/track-record.mjs, pure; never read by the gate service or the hook)
+const trackMode = (cfg) => (cfg && ['observe', 'on'].includes(cfg.mode) ? cfg.mode : 'off');
+const trackOn = () => trackMode(SETTINGS.trackRecord) !== 'off';
+const repoCheckCache = new Map();            // repo → { has: bool, at }: whether it runs any hosted workflow (24 h)
+/** B3: which repos have hosted checks, from GitHub (at most 6 new reads per call; unread = left out, so `unknown`). */
+async function checksByRepo(repos) {
+  const out = {}; let reads = 0;
+  for (const repo of repos) {
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) continue;
+    const c = repoCheckCache.get(repo);
+    if (c && Date.now() - c.at < 24 * 3600e3) { out[repo] = c.has; continue; }
+    if (DEMO || reads >= 6) continue;
+    reads += 1;
+    const r = await sh('gh', ['api', `repos/${repo}/actions/workflows`, '--jq', '.total_count']);
+    const n = r.err ? NaN : Number(String(r.out).trim());
+    if (Number.isFinite(n)) { repoCheckCache.set(repo, { has: n > 0, at: Date.now() }); out[repo] = n > 0; }
+  }
+  return out;
+}
+/** The record for the page and the API: counts only (no task title, command or comment text anywhere in it). */
+async function trackRecordView(days) {
+  const now = Date.now();
+  const tasks = await ledger.list();
+  const receipts = (await gates.chain?.lines?.().catch(() => null)) || [];
+  const mcNames = [...new Set(['mission-control', resolveTarget('mission-control', dirCache).agent?.name].filter(Boolean))];
+  const opts = { now, days, mcNames };
+  const since = now - days * 864e5;
+  const mergeRows = [];
+  for (const t of tasks) for (const g of t.gates || []) {
+    if (Date.parse(g.requested_at || '') >= since && TRACK.subShapeOf(g, t) === 'merge-private') mergeRows.push({ task: t, gate: g, receipts: receipts.filter((r) => Number(r.task) === t.id && r.gate === g.id) });
+  }
+  const repos = [...new Set(mergeRows.map((r) => r.gate.ref?.repo).filter(Boolean))];
+  return { days, at: new Date(now).toISOString(), receiptLines: receipts.length,
+    classes: TRACK.classRecord(tasks, receipts, opts), agents: TRACK.agentRecord(tasks, receipts, opts),
+    repos: TRACK.repoChecks(mergeRows, await checksByRepo(repos), opts) };
+}
+/** The weekly operating reading's section (the reading's own week; counts only). */
+const trackReading = async ({ to }) => {
+  if (!trackOn()) return [];
+  const tasks = await ledger.list();
+  const receipts = (await gates.chain?.lines?.().catch(() => null)) || [];
+  const mcNames = ['mission-control', resolveTarget('mission-control', dirCache).agent?.name].filter(Boolean);
+  return [TRACK.recordText(TRACK.classRecord(tasks, receipts, { now: Date.parse(to) || Date.now(), days: 7, mcNames }), { days: 7 })];
+};
+const readingExtra = async (w) => [...((loopSpend ? await loopSpend(w) : null) || []), ...(await trackReading(w).catch(() => []))];
+// The pre-read verifier (#975, withheld the same way): present = the `preread` stage and POST /api/preread/verdict.
+const PREREAD = await loadOptional(path.join(ROOT, 'src', 'preread.mjs'));
+const prereadMessages = [];              // owner agents' messages to Mission Control on a task (in memory, last 50)
 const PUBLIC = path.join(ROOT, 'public');
 const HISTORY_FILE = path.join(ROOT, 'data', 'history.json');
 
@@ -123,7 +182,11 @@ const GATE_CARD_FILE = path.join(ROOT, 'data', DEMO ? 'demo-guardrails-card.json
 // from THIS record — not from a role variable in the session's environment, which any session can set.
 const dispatchWorkspaces = new Map();    // workspace id (lower case) → started at (ms)
 const DISPATCH_ROLE_MS = 24 * 3600e3;
+// #962: the live checkout's origin repository (read once at start, bare git); the landing profile needs it
+let landingSlug = null;
 const gates = createGateService({
+  // #962 (a merge into this board) and #993 (a push of an app change branch, observe only)
+  landingProfile: (x) => (DEMO ? null : x.cls === 'push' ? appProfileFor({ ...x, cfg: SETTINGS.landingChain }) : profileFor({ ...x, liveSlug: landingSlug, cfg: SETTINGS.landingChain })),
   root: ROOT, ledger, ownerId: OWNER.id, policyFile: () => resolveConfig('policy.json'), receiptChain: SETTINGS.receiptChain,
   stateDir: path.join(ROOT, 'data', DEMO ? 'demo-guardrails' : 'guardrails'),
   headlessWs: (ws) => {
@@ -146,6 +209,63 @@ const gates = createGateService({
 const LIVE = path.resolve(ROOT);
 const INTEGRITY = integritySettings(DEMO ? null : SETTINGS.gateIntegrity);
 const INTEGRITY_FILE = path.join(ROOT, 'data', 'gate-integrity-state.json');
+// #962: the landing chain (src/landing-chain.mjs). Its only inputs are the ledger, GitHub and this checkout.
+const LANDING_LABEL = `${labelPrefix(ROOT)}.master-console`;
+const landingChain = createLandingChain({
+  ledger, liveRoot: LIVE, cfg: SETTINGS.landingChain || {}, ownerId: OWNER.id, label: LANDING_LABEL, demo: DEMO,
+  busyReasons: () => [
+    ...(gates.locksHeld() ? [`${gates.locksHeld()} gate check(s) in flight`] : []),
+    ...(gates.releasesHeld() ? [`${gates.releasesHeld()} Codex release record(s) live`] : []),
+    ...(setupButtons.running() ? ['a setup-page button run is in flight'] : []),
+    ...(readUpgradeState()?.running ? ['an upgrade is running'] : []),
+    // A3: never between "text sent" and "Enter sent" in an agent's pane
+    ...(typingInFlight() ? [`${typingInFlight()} delivery(ies) typing into a pane`] : []),
+    ...(drainsInFlight() ? ['an outbox drain is running'] : []),
+    ...(healRestoreRunning() ? ['a restore repair pass is running'] : []),
+  ],
+  recordEvent: (k, t) => recordEvent(k, t), afterTaskChange: (t, r, actor) => afterTaskChange(t, r, actor),
+  liveSlug: () => landingSlug,
+  integrityNow: async () => {
+    if (!integrity) return 'not checked (integrity off)';
+    await integrity.readRemote(true).catch(() => {});
+    return (await integrity.check())?.state || 'unread';
+  },
+  keepAlive: async () => {
+    const r = await readChild('plutil', ['-convert', 'json', '-o', '-', path.join(os.homedir(), 'Library', 'LaunchAgents', `${LANDING_LABEL}.plist`)], { limitMs: 4000, label: 'landing chain' });
+    try { return r.code === 0 && JSON.parse(r.out).KeepAlive === true; } catch { return false; }
+  },
+  // A4: scripts/start-check.mjs from the live checkout, in a child with a bare environment, 10 s
+  startCheck: () => runStartCheck(LIVE, { home: os.homedir() }),
+  // A2 + MC's P1: the gate service's own receipt chain (verify, flagged, approvalLine, settled, file)
+  receipts: gates.chain,
+  ledgerIdle: () => ledger.idle(), outboxIdle: () => outboxIdle(),
+  closeServer: async () => {
+    // A2: no new connection; requests in flight answered (10 s); then the page streams are ended (they reconnect to the new boot)
+    await new Promise((resolve) => { server.close(() => resolve()); server.closeIdleConnections?.(); setTimeout(resolve, 10000).unref(); });
+    server.closeAllConnections?.();
+    // (spelled through the prototype: tests find the board's one start-up listen call near the end of this file by its text)
+    // MC's P4: a listen that fails is an error, never a silent wait (the chain tries three times, then says so)
+    return { reopen: () => new Promise((resolve, reject) => {
+      const onErr = (e) => { server.off('listening', onOk); reject(e); };
+      const onOk = () => { server.off('error', onErr); resolve(); };
+      server.once('error', onErr); server.once('listening', onOk);
+      http.Server.prototype.listen.call(server, SETTINGS.port, '0.0.0.0');
+    }) };
+  },
+  exit: (code) => setTimeout(() => process.exit(code), 200),
+  pointerFile: path.join(ROOT, 'data', 'guardrails', 'landing-chain.json'),
+  tell: async ({ kind, task, text, agent }) => {
+    const to = [...new Set([agent, 'mission-control'].filter((a) => a && !String(a).includes(':')))];
+    for (const a of to) await meshDeliver(a, text, { from: 'board', taskId: task, kind: 'landing' }).catch((e) => console.error('[landing-chain] tell:', e.message));
+    if (kind === 'stop' || kind === 'deaf') notify('Ops Board · landing chain', task ? `task #${task}` : 'landing', text).catch(() => {});
+  },
+  commit: async () => (await VERSION).commit, bootId: () => BOOT_ID,
+  // #962 (the digest PR): a row's mode is covered by the receipt chain only when it was filed with digestV 2
+  modeCovered: (task, g) => g.digestV === 2,
+});
+if (!DEMO && landingMode(SETTINGS.landingChain) !== 'off') {
+  landingOrigin(LIVE).then((u) => { landingSlug = u ? gateRepoSlug(u) : null; }).catch(() => {});
+}
 // #636: off the event loop: asynchronous, 3 s each, inside the check's one budget. An answer (exit 0) is stdout, a
 // "no" (any other exit) is null as before, and a read that ran out THROWS, so the card never takes it for a "no".
 const liveGit = async (args, budget = null) => {
@@ -211,6 +331,9 @@ async function gateIntegrityCard() {
   // the settings-change hook ships with 1.3: until the installer has been run again it is not there.
   // Said on the card, not coloured: installing a hook is the owner's step.
   const notes = hookEntries(userSettings).some((e) => e.event === 'ConfigChange' && isHookCommand(e.command, LIVE, CONFIG_HOOK)) ? [] : ['settings-change hook not installed (scripts/guardrails-install.sh)'];
+  // #981: a registry container marked production that the rules file does not list (the hold reads only the rules file)
+  const prodMissing = productionDrift(DOCKER_CONTAINERS, gates.policy());
+  if (prodMissing.length) notes.push(`production container(s) in the registry but not on the rules file's list: ${prodMissing.join(', ')} (nothing holds a call into them)`);
   // an entry of ours that does not fail closed (registered before the field existed): said, not coloured; the installer refreshes it
   const open = failOpenEntries(userSettings, { repo: LIVE });
   if (open.length) notes.push(`${open.join(' and ')} ${open.length === 1 ? 'is' : 'are'} registered without onFailure: "block", so a hook that cannot start would let calls run (scripts/guardrails-install.sh)`);
@@ -283,7 +406,7 @@ async function refreshAttention() {
   await writeAttentionState(ATTENTION_FILE, attentionState);
   for (const id of r.expired) recordEvent('sys', `attention: snooze ran out, ${id} is back on the strip`).catch(() => {});
 }
-const attentionView = () => buildAttention(waitingTasks(), attentionState, { mode: snoozeMode(SETTINGS.attention), isOwner });
+const attentionView = () => buildAttention(waitingTasks(), attentionState, { mode: snoozeMode(SETTINGS.attention), isOwner, staleHours: staleHoursOf(SETTINGS.decidePage) });
 // Daily decision page (#788, SETTINGS.decidePage, src/decide-page.mjs): the strip's items ordered by
 // the cost of waiting, read-only. Rebuilt on every ledger refresh (full tasks for priority and the
 // blocking question; the directory for each owner's workspace title). The page push carries the
@@ -307,6 +430,20 @@ async function refreshDecide() {
   const full = new Map();
   for (const id of ids) { const t = await ledger.get(id); if (t) full.set(id, t); }
   decideCache = decideRows(view, full, { directory: dirCache, outside: outsideTask, waitP90H: await waitP90H() });
+}
+// Daily brief (#963, SETTINGS.brief, src/brief.mjs): one page (?brief=1 = the brief's sections above the decide
+// list and its buttons) and the digest's first section. Reads only. Its rows are decideRows over the same strip.
+// #963 PR 2b: the business numbers' local facts route (SETTINGS.brief.facts; absent = no section). The page and the
+// API read it at most every 10 min; the 08:00 digest asks for a fresh read.
+const factsReader = createFactsReader(DEMO ? null : SETTINGS.brief?.facts || null);
+async function currentBrief(now = Date.now(), { fresh = false } = {}) {
+  const tasks = await ledger.list();
+  const view = attentionView();
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const decide = decideRows(view, byId, { directory: dirCache, outside: outsideTask, now });
+  const reading = computeReading(tasks, { owner: OWNER.id, end: now }).cur;
+  const facts = await factsReader.get({ fresh }).catch(() => null);
+  return buildBrief({ tasks, snap: current, decide, reading, since: sinceOf(readBriefSync(), now), now, outside: outsideTask, owner: OWNER.id, facts });
 }
 // Guardrails-only profile (SETTINGS.profile 'guardrails', src/profile.mjs): the ledger, the gate and
 // the waiting rows. No cmux call is ever made: no directory, no mesh delivery, no heal.
@@ -377,9 +514,14 @@ const setupAlerts = alertsOffered(SETTINGS.setupPage, CALLER.tripwire);
 // buttons on the setup page (src/setup-buttons.mjs): their own key, the same door rule, and one runner per board
 const setupButtonsOn = setupWrite && buttonsOffered(SETTINGS.setupPage, CALLER.tripwire);
 const setupButtons = createButtons();
+// Gemini sessions (#639): the CLI's entry is found once, at start; not found = Gemini panes are not
+// named, said once here and on the status reading (caller.gemini), never guessed
+const GEMINI = CALLER.mode === 'off' && !CALLER.tripwire ? { on: false, why: 'caller evidence is off' } : resolveGeminiEntry({ configured: CALLER.geminiEntry });
+if (CALLER.mode !== 'off' || CALLER.tripwire) console.log(`${new Date().toISOString()} [caller] Gemini sessions: ${GEMINI.on ? `named from ${GEMINI.entry}` : `NOT named (${GEMINI.why})`}`);
 const callerEvidence = createCallerEvidence({
   readSessions: async () => ({ claude: await readSessionMap().catch(() => ({})), codex: await readJsonQuiet(path.join(os.homedir(), '.cmuxterm', 'codex-hook-sessions.json')).catch(() => ({})) }),
   jobs: CALLER.jobs, browsers: CALLER.browsers,
+  gemini: GEMINI, geminiAgents: async () => geminiDirectory(dirCache.length ? dirCache : await refreshDir()),
 });
 const callerStats = { refusedAgent: 0, refusedNotBrowser: 0, refusedGone: 0, wouldRefuse: 0, typedKept: 0, wouldKeepTyped: 0, passedNoEvidence: 0, lastNoEvidence: null, mismatches: 0, lastMismatch: null, unverified: 0, lastUnverified: null };
 let nameMissAt = 0;
@@ -401,7 +543,13 @@ function evidenceOf(req) {
   const peer = req.peer || { address: req.socket.remoteAddress, port: req.socket.remotePort, localPort: req.socket.localPort };
   req.callerEvidence ||= callerEvidence.of({ remoteAddress: peer.address, remotePort: peer.port, localPort: peer.localPort,
     closed: () => ({ destroyed: req.socket.destroyed, ended: req.socket.readableEnded }) })
-    .then(async (e) => (e.kind === 'agent' ? { ...e, name: await nameOfWs(e.workspaceId) } : e))
+    .then(async (e) => {
+      if (e.kind !== 'agent') return e;
+      const name = await nameOfWs(e.workspaceId);
+      // a Gemini session is named only while the directory still lists that very agent (#639)
+      if (e.vendor === 'gemini' && name !== e.name) return { kind: 'local', agentAncestor: true, underCmux: e.underCmux, pid: e.pid, exe: e.exe, browser: e.browser, why: 'a Gemini process is behind the call, but the directory no longer lists it as that agent' };
+      return { ...e, name };
+    })
     .catch((e) => ({ kind: 'unknown', agentAncestor: false, browser: false, why: String(e.message) }));
   return req.callerEvidence;
 }
@@ -594,6 +742,67 @@ async function refreshStates() {
   }
 }
 
+// #989 (pick 2 of 12-06): a Codex pane parked on a prompt or a screen the board cannot read (a Gemini pane on its
+// prompt, MC's add) for PARKED_MS; every non-closed pane is read, a live task or not. Reads only: never a key typed.
+// observe: ticker lines; on: ONE block on the owner (the agent's focus task, else its newest live task) + ONE message
+// to Mission Control per episode; an agent with no live task gets the message and the ticker line only. The board lifts
+// only its own block, when the pane answers again. State: data/codex-parked-state.json.
+const PARKED_STATE = path.join(ROOT, 'data', 'codex-parked-state.json');
+const parkedReaders = {};
+async function parkedPanesPass() {
+  const cfg = SETTINGS.codexPanes || {};
+  const mode = parkedMode(cfg);
+  if (mode === 'off' || !CMUX_PRESENT) return;
+  const now = Date.now();
+  const agents = paneTargets(dirCache);            // every non-closed Codex and Gemini pane, a live task or not (MC's read)
+  if (!agents.length) return;
+  const live = await ledger.list({ status: 'live' });
+  const focusMap = await gates.store.focus().catch(() => ({}));
+  const taskFor = (name) => {
+    const own = live.filter((t) => t.owner === name);
+    const f = focusOf(focusMap, name)?.task;
+    if (f && own.some((t) => t.id === f)) return f;
+    return own.sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))[0]?.id ?? null;
+  };
+  const panes = [];
+  for (const vendor of ['codex', 'gemini']) {
+    const mine = agents.filter((a) => a.vendor === vendor);
+    if (!mine.length) continue;
+    parkedReaders[vendor] ||= createScreenReader({ read: (ws) => cmux(['read-screen', '--workspace', ws]), classify: (s) => classifyScreen(s, { vendor }),
+      cap: vendor === 'codex' ? 6 : 2, ttlMs: 120000 });
+    const { results } = await parkedReaders[vendor].refresh(mine.map((a) => a.workspaceId), now);
+    for (const a of mine) { const r = results.get(a.workspaceId); if (r) panes.push({ agent: a.name, vendor, state: r.state, task: taskFor(a.name) }); }
+  }
+  const prev = await readFile(PARKED_STATE, 'utf8').then(JSON.parse).catch(() => ({ episodes: {} }));
+  const r = parkedPass(panes, prev, { now });
+  for (const n of r.notices) {
+    const text = parkedText(n);
+    const plan = noticePlan(n, mode);
+    recordEvent('bad', `parked pane${mode === 'observe' ? ' (observe)' : ''}: ${text}${n.task ? ` · #${n.task}` : ' · no live task'}`).catch(() => {});
+    if (plan.message) await meshDeliver('mission-control', `${text}${n.task ? ` (task #${n.task})` : ' (no live task)'}`, { from: 'board', kind: 'parked', taskId: n.task || null }).catch((e) => console.error('[parked]', e.message));
+    if (!plan.block) continue;
+    const t = await ledger.get(n.task).catch(() => null);
+    // never over another wait: a task already blocked keeps its own block, and gets a comment instead
+    if (t && t.status !== 'blocked' && !['done', 'cancelled'].includes(t.status)) {
+      const u = await ledger.update(n.task, { op: 'block', actor: 'board', blocked_on: [OWNER.id], text: `WAITING ON ${OWNER.name.toUpperCase()}: ${text}` }, { parkedBoard: true }).catch((e) => { console.error('[parked]', e.message); return null; });
+      if (u) { r.state.episodes[n.agent] = { ...r.state.episodes[n.agent], blocked: true, blockedAt: u.task.updated_at }; await afterTaskChange(u.task, u, 'board').catch(() => {}); }
+    } else if (t) await ledger.update(n.task, { op: 'comment', actor: 'board', text: `Parked pane: ${text}` }).catch(() => {});
+  }
+  for (const e of r.ends) {
+    recordEvent('sys', `parked pane${mode === 'observe' ? ' (observe)' : ''}: ${endText(e)}`).catch(() => {});
+    if (mode !== 'on' || !e.episode.blocked || !e.episode.task) continue;
+    const t = await ledger.get(e.episode.task).catch(() => null);
+    // lift ONLY the board's own block: still blocked, on the owner alone, and the step into blocked is the board's
+    const step = [...(t?.history || [])].reverse().find((h) => h.status === 'blocked' && h.from !== 'blocked');
+    const ours = t && t.status === 'blocked' && JSON.stringify(t.blocked_on) === JSON.stringify([OWNER.id]) && step?.by === 'board' && step.op === 'block';
+    if (ours) {
+      const u = await ledger.update(e.episode.task, { op: 'unblock', actor: 'board', text: `Parked pane cleared: ${endText(e)}` }, { parkedBoard: true }).catch(() => null);
+      if (u) await afterTaskChange(u.task, u, 'board').catch(() => {});
+    } else if (t) await ledger.update(e.episode.task, { op: 'comment', actor: 'board', text: `Parked pane cleared: ${endText(e)} (the block on this task is not the board's, so it stays)` }).catch(() => {});
+  }
+  if (r.notices.length || r.ends.length || JSON.stringify(prev) !== JSON.stringify(r.state)) await writeJsonAtomic(PARKED_STATE, r.state);
+}
+
 // Context autopilot (#351, src/context-autopilot.mjs): warn at CONTEXT.warnPct, /compact at the
 // next READY pane at compactPct once the state is saved (forcePct: even without), then resume.
 const CONTEXT_STATE_FILE = path.join(ROOT, 'data', 'context-state.json');
@@ -766,6 +975,30 @@ function noteAskSent(taskId, from) {
     await saveReadAsks(readAsks);
   });
 }
+// Mission Control's duties (#964, src/mc-duties.mjs, SETTINGS.mcDuties): a reminder list the board keeps, so a duty
+// outlives the Mission Control session that set it. A duty grants nothing; its message says so and names who set it.
+const dutyStore = createDutyStore(path.join(ROOT, 'data', DEMO ? 'demo-mc-duties.json' : 'mc-duties.json'));
+async function dutiesPoll() {
+  const mode = dutiesMode(SETTINGS.mcDuties);
+  const cfg = SETTINGS.mcDuties || {};
+  const tasks = new Map((await ledger.list()).map((t) => [t.id, t]));
+  const flPath = typeof cfg.frictionLog === 'string' && cfg.frictionLog ? path.resolve(ROOT, cfg.frictionLog) : null;
+  const frictionText = flPath ? await readFile(flPath, 'utf8').catch(() => null) : null;
+  const r = await dutyStore.step(async (s) => {
+    const p = dutiesPass(s, { now: Date.now(), mode, cfg, frictionText, taskOf: (id) => tasks.get(Number(id)) });
+    return JSON.stringify(p.state) === JSON.stringify(s) ? { ...p, state: null } : p;
+  });
+  for (const l of r.ticker) recordEvent(/lapse|not acknowledged/.test(l) ? 'bad' : 'sys', `duties: ${l}`).catch(() => {});
+  if (mode !== 'on') return;
+  for (const f of r.fire) await meshDeliver('mission-control', f.text, { from: 'board', taskId: f.duty.task, kind: 'duty' }).catch((e) => console.error('[duties]', e.message));
+  for (const l of r.lapses) {
+    await meshDeliver('mission-control', l.text, { from: 'board', taskId: l.task || null, kind: 'duty' }).catch((e) => console.error('[duties]', e.message));
+    const mc = resolveTarget('mission-control', dirCache).agent?.name;
+    if (l.owner && l.owner !== mc && !isOwner(l.owner)) await meshDeliver(l.owner, l.text, { from: 'board', taskId: l.task, kind: 'duty' }).catch((e) => console.error('[duties]', e.message));
+  }
+  if (r.owner) notify('Ops Board · Mission Control', 'duties overdue', r.owner).catch(() => {});
+}
+
 function readAsksPass() {
   return readAsksStep(async () => {
     const st = await loadReadAsks();
@@ -795,6 +1028,110 @@ function readAsksPass() {
   });
 }
 
+// ── #975 the pre-read verifier (a private lane, src/preread.mjs; SETTINGS.preread, overlay observe) ──────────────
+// Each full poll: the asks for a read on app heads (an owner agent's comment, or its message to Mission Control),
+// once per task + head; code builds the bundle and judges R2, R3, R5; ONE detached pass at a time answers R1 and R4
+// (scripts/preread.mjs); its answer comes back on POST /api/preread/verdict (the board child token only) and becomes
+// ONE quiet board comment. In observe it holds nothing and wakes nobody.
+const PREREAD_STATE = path.join(ROOT, 'data', 'preread-state.json');
+const PREREAD_DIR = path.join(ROOT, 'data', 'handoffs', 'preread');
+const PREREAD_VERDICTS = path.join(ROOT, 'data', 'preread', 'verdicts.jsonl');
+const PREREAD_SPEND = path.join(ROOT, 'data', 'improvement-loop', 'spend.jsonl');
+let prereadPending = null;               // { key, task, head, base, bundle, code, file, sha256, size, startedAt }
+let prereadSwept = false;                // MC's P2: leftover bundles removed once per process
+const prereadRefused = new Set();        // "<key>@<day>": a refusal is logged once a day per ask
+async function prereadState() { try { return JSON.parse(await readFile(PREREAD_STATE, 'utf8')); } catch { return { done: {} }; } }
+async function prereadDone(key, why) {
+  const st = await prereadState();
+  st.done = { ...st.done, [key]: { at: new Date().toISOString(), why: String(why).slice(0, 120) } };
+  const keys = Object.keys(st.done); if (keys.length > 500) for (const k of keys.slice(0, keys.length - 500)) delete st.done[k];
+  await writeJsonAtomic(PREREAD_STATE, st);
+}
+async function prereadPass() {
+  const cfg = SETTINGS.preread || {};
+  if (!PREREAD || DEMO || PREREAD.prereadMode(cfg) === 'off') return;
+  // MC's P2: the first pass of this process removes bundles a pass left behind (it never answered before a restart)
+  if (!prereadSwept) { prereadSwept = true; const n = await PREREAD.sweepBundles(PREREAD_DIR); if (n) recordEvent('sys', `pre-read: ${n} leftover bundle file(s) removed at start`).catch(() => {}); }
+  if (prereadPending) {
+    if (Date.now() - prereadPending.startedAt > 20 * 60e3) {
+      recordEvent('sys', `pre-read #${prereadPending.task}: no answer in 20 min; dropped`).catch(() => {});
+      await PREREAD.removeBundle(prereadPending.file).catch(() => {});
+      prereadPending = null;
+    }
+    return;
+  }
+  const tasks = await ledger.list();
+  const dir = dirCache.length ? dirCache : await refreshDir();
+  const st = await prereadState();
+  const domainOf = (n) => dir.find((a) => a.name === n)?.domain || null;
+  const domains = Array.isArray(cfg.domains) ? cfg.domains : [];
+  const asks = PREREAD.findAsks(tasks, { domainOf, domains, messages: prereadMessages, done: st.done || {} });
+  // #975 plan line 3: a full head named with no ask words = ONE ticker line per task + head, never again (kept in the
+  // state file, so a restart repeats nothing); in observe a ticker line only, no message
+  if (typeof PREREAD.findNearMisses === 'function') {
+    const misses = PREREAD.findNearMisses(tasks, { domainOf, domains, messages: prereadMessages, told: { ...(st.near || {}), ...(st.done || {}) } });
+    if (misses.length) {
+      const near = { ...(st.near || {}) };
+      for (const n of misses) { near[n.key] = new Date().toISOString(); recordEvent('sys', PREREAD.nearMissText(n)).catch(() => {}); }
+      const keys = Object.keys(near); if (keys.length > 500) for (const k of keys.slice(0, keys.length - 500)) delete near[k];
+      const cur = await prereadState();
+      await writeJsonAtomic(PREREAD_STATE, { ...cur, near });
+    }
+  }
+  const ask = asks[0];
+  if (!ask) return;
+  const day = new Date().toISOString().slice(0, 10);
+  const t = tasks.find((x) => x.id === ask.task);
+  const repo = String(dir.find((a) => a.name === ask.agent)?.repo || '').replace(/^~(?=\/|$)/, os.homedir()) || null;
+  const secrets = Object.values(loadSecrets() || {}).filter((v) => typeof v === 'string');
+  const built = await PREREAD.buildBundle(t, ask, { root: ROOT, agentRepo: repo, secretValues: secrets, requestOf });
+  if (!built.ok) {
+    recordEvent('sys', `pre-read #${ask.task}: no pass (${built.why})`).catch(() => {});
+    return prereadDone(ask.key, built.why);
+  }
+  const head = built.bundle.head;
+  // MC's P3: once per RESOLVED head (an ask that named no head resolves to the PR's head here)
+  const headKey = `${ask.task}:${head}`;
+  if (headKey !== ask.key && (st.done || {})[headKey]) return prereadDone(ask.key, `already read at ${head.slice(0, 7)}`);
+  const capWhy = PREREAD.capRefusal(LOOP ? LOOP.readLog(PREREAD_SPEND) : [], { head, task: ask.task, day });
+  if (capWhy) {
+    if (!prereadRefused.has(`${ask.key}@${day}`)) {
+      prereadRefused.add(`${ask.key}@${day}`);
+      if (LOOP) LOOP.appendLine(PREREAD_SPEND, { at: new Date().toISOString(), lane: PREREAD.LANE, task: ask.task, head, exit: capWhy });
+      recordEvent('sys', `pre-read #${ask.task}: ${capWhy}`).catch(() => {});
+    }
+    if (capWhy === 'refused-cap-head') await prereadDone(ask.key, capWhy);
+    return;
+  }
+  const w = await PREREAD.writeBundle(PREREAD_DIR, ask.key, built.bundle);
+  prereadPending = { key: ask.key, task: ask.task, head, base: built.bundle.base, bundle: built.bundle, code: built.code, ...w, startedAt: Date.now() };
+  await prereadDone(ask.key, 'started');
+  if (headKey !== ask.key) await prereadDone(headKey, 'started (resolved from a PR)');
+  spawn(process.execPath, [path.join(ROOT, 'scripts', 'preread.mjs'), w.file, String(ask.task), head, ask.key], { detached: true, stdio: 'ignore', env: process.env, cwd: ROOT }).unref();
+  recordEvent('sys', `pre-read #${ask.task} at ${head.slice(0, 7)}: started (${ask.via}; ${PREREAD.prereadMode(cfg)})`).catch(() => {});
+}
+/** The pass's answer → the checked verdict, ONE quiet comment, a verdict record; the bundle removed (V2). */
+async function prereadVerdict(b) {
+  const p = prereadPending;
+  if (!p || b.key !== p.key) return { status: 404, body: { error: 'no pre-read pass waits for that key' } };
+  prereadPending = null;
+  const minutes = Math.max(1, Math.round((Date.now() - p.startedAt) / 60e3));
+  const rec = { at: new Date().toISOString(), task: p.task, head: p.head, base: p.base, exit: String(b.exit || 'error').slice(0, 30), minutes, sha256: p.sha256, size: p.size };
+  if (b.exit === 'ok') {
+    const ans = PREREAD.checkAnswer(b.raw, p.bundle);
+    const lines = ['R1', 'R2', 'R3', 'R4', 'R5'].map((id) => [...ans.lines, ...p.code].find((l) => l.id === id));
+    const mode = PREREAD.prereadMode(SETTINGS.preread || {});
+    const text = PREREAD.commentText({ head: p.head, base: p.base, lines, order: ans.order, minutes, mode });
+    await ledger.update(p.task, { op: 'comment', actor: 'board', text, kind: 'preread' }, { prereadBoard: true });
+    Object.assign(rec, { verdict: PREREAD.verdictOf(lines), lines: lines.map((l) => ({ id: l.id, result: l.result })), problems: ans.problems, order: ans.order?.length || 0 });
+    recordEvent('sys', `pre-read #${p.task} at ${p.head.slice(0, 7)}: ${rec.verdict.toUpperCase()} (${minutes} min)`).catch(() => {});
+  } else recordEvent('sys', `pre-read #${p.task}: the pass ended ${rec.exit}; no comment`).catch(() => {});
+  const gone = await PREREAD.removeBundle(p.file).catch(() => false);
+  await mkdir(path.dirname(PREREAD_VERDICTS), { recursive: true });
+  await writePrivate(PREREAD_VERDICTS, `${JSON.stringify({ ...rec, bundleRemoved: gone })}\n`, { append: true });
+  return { status: 200, body: { ok: true, verdict: rec.verdict || null } };
+}
+
 async function meshDeliver(to, text, { from = 'board', fromLabel = null, taskId = null, wake = false, kind = 'message', ref = null } = {}) {
   const dir = await refreshDir();
   const r = resolveTarget(to, dir);
@@ -804,6 +1141,11 @@ async function meshDeliver(to, text, { from = 'board', fromLabel = null, taskId 
   // #787 part 3: an agent that messages Mission Control about a task has asked in a way that wakes it.
   // Recorded before delivery is tried (delivered or queued, the ask was sent), and on a demo board too.
   if (taskId && from !== 'board' && agent.kind === 'mission-control') await noteAskSent(taskId, from).catch((e) => console.error('[read-asks]', e.message));
+  // #975 (private lane): an agent's message to Mission Control on a task is one way an ask arrives; kept in memory only
+  if (PREREAD && taskId && from !== 'board' && agent.kind === 'mission-control') {
+    prereadMessages.push({ task: Number(taskId), from, at: new Date().toISOString(), text: String(text).slice(0, 2000) });
+    if (prereadMessages.length > 50) prereadMessages.splice(0, prereadMessages.length - 50);
+  }
   if (DEMO) {
     recordEvent('sys', `demo: would type into ${agent.name}: ${String(text).slice(0, 80)}`).catch(() => {});
     return { ok: true, demo: true, to: agent.name };
@@ -848,7 +1190,8 @@ async function afterTaskChange(task, { events = [], wake = [], notifyMC = [], wa
   }
   if (notifyMC.includes('gate')) {
     const g = (task.gates || []).filter((x) => x.status === 'pending').pop();
-    notify('Ops Board · gate waiting', `task #${task.id}`, `${g?.agent || task.owner}: ${g?.label || 'gated action'} — approve on the WORK panel`).catch(() => {});
+    // the desk ping always fires (MC's rule); #904: a row the agent was told it can redo and withdraw says so
+    notify('Ops Board · gate waiting', `task #${task.id}`, `${g?.agent || task.owner}: ${g?.label || 'gated action'} — ${g?.avoidable ? 'likely not needed (the agent may withdraw it); ' : ''}approve on the WORK panel`).catch(() => {});
   }
   if (notifyMC.includes('approval')) {
     notify('Ops Board · approval needed', `task #${task.id}`, `${task.owner}: ${task.title} — ${task.approval?.policy_item}`).catch(() => {});
@@ -968,9 +1311,13 @@ function maybeDigest(snap, now) {
     digestState = { day: dg.day, sent: false, tries: (digestState?.day === dg.day ? digestState.tries || 0 : 0) + 1, lastTryAt: now.getTime() };
     stages.run('digest', async () => {
       await saveDigest();                 // the try is on disk before the mail goes: a crash mid-send cannot loop
-      const ok = await sendDigest(snap, Object.fromEntries(snap.jobs.map((j) => [j.label, history.perJob[j.label] || []])), workCache, usageLines(currentUsage()));
+      // #963: the brief leads the mail when it is on; a brief that cannot be built leaves the mail as it was
+      const briefAt = Date.now();
+      const top = !DEMO && briefMode(SETTINGS.brief) !== 'off' ? await currentBrief(briefAt, { fresh: true }).then((b) => briefDigestLines(b, { businessInDigest: SETTINGS.brief?.facts?.inDigest === true })).catch((e) => { console.error('[brief]', e.message); return []; }) : [];
+      const ok = await sendDigest(snap, Object.fromEntries(snap.jobs.map((j) => [j.label, history.perJob[j.label] || []])), workCache, [...usageLines(currentUsage()), ...staleDigestLines(readStaleSync())], top);
       console.log('[digest]', ok ? 'sent' : `failed (try ${digestState.tries})`);
       if (ok) { digestState = { ...digestState, sent: true, sentAt: Date.now() }; await saveDigest(); }
+      if (ok && top.length) await writeBriefState({ lastAt: new Date(briefAt).toISOString() }).catch((e) => console.error('[brief]', e.message));
     }).finally(() => { digestSending = false; });
   }
 }
@@ -993,6 +1340,26 @@ async function writeGateCard() {
   // the integrity check never fails the card: if it cannot run, the card says so
   const integ = integrity ? await gateIntegrityCard().catch((e) => ({ status: 'unknown', state: 'unread', detail: `gate files not checked: ${String(e.message).slice(0, 80)}`, changed: [], behind: [], problems: [] })) : null;
   await writeFile(GATE_CARD_FILE, JSON.stringify({ ...c, ...(integ ? { integrity: integ } : {}), at: Date.now() }));
+}
+
+// #953: a scheduled job's one run alive past its limit. One ticker line per episode (label + pid), and
+// under mode 'on' one notice to Mission Control per episode (the same line): a ticker line alone is how
+// 19 h went unseen. State in data/run-age-state.json, so a restart does not repeat either.
+const RUN_AGE_FILE = path.join(ROOT, 'data/run-age-state.json');
+let runAgeState = null;
+async function runAgePass(reading) {
+  if (!runAgeState) {
+    try { runAgeState = JSON.parse(await readFile(RUN_AGE_FILE, 'utf8')); } catch { runAgeState = { episodes: {} }; }
+  }
+  const { state, begun, tell } = nextEpisodes(runAgeState, reading);
+  const changed = JSON.stringify(state) !== JSON.stringify(runAgeState);
+  runAgeState = state;
+  if (changed) await writeFile(RUN_AGE_FILE, JSON.stringify(state, null, 2)).catch((e) => console.error('[run-age] state:', e.message));
+  for (const r of begun) await recordEvent('bad', `run age: ${overLine(r)}`);
+  for (const r of tell) {
+    await meshDeliver('mission-control', `run age (#953): ${overLine(r)}`, { from: 'board', kind: 'run-age' })
+      .catch((e) => console.error('[run-age] notice:', e.message));
+  }
 }
 
 async function poll() {
@@ -1026,6 +1393,7 @@ async function poll() {
       await stages.run('alerts', () => processAlerts(snap));
       await stages.run('heartbeat', () => heartbeat());
     }
+    if (!DEMO && snap.runAge) await stages.run('run-age', () => runAgePass(snap.runAge));
     if (DEMO) {
       await stages.run('demo', async () => {
         await demoTick(snap);
@@ -1053,7 +1421,8 @@ async function poll() {
       return;
     }
     await stages.run('mesh-reconcile', () => reconcileMesh());
-    stages.run('outbox', () => drainOutbox({
+    // not awaited by the poll; the landing chain waits for it (pick 1, at most DRAIN_WAIT_MS) before it reads busy
+    const outboxRun = stages.run('outbox', () => drainOutbox({
       resolve: async (name) => resolveTarget(name, dirCache).agent || null,
       taskStatus: async (id) => (await ledger.get(id))?.status || null,
       holdOpen: async (m) => (m.taskId && m.ref ? holdOpen(await ledger.get(m.taskId), m.ref) : undefined),
@@ -1075,7 +1444,16 @@ async function poll() {
         }
       }));
     await stages.run('work', () => refreshWork());
+    // #989: parked Codex and Gemini panes (screen reads, not awaited by the poll)
+    if (!DEMO && parkedMode(SETTINGS.codexPanes) !== 'off') stages.run('parked-panes', () => parkedPanesPass());
+    // #964: Mission Control's duties, kept by the board (observe: ticker lines only; on: the messages)
+    if (!DEMO && dutiesMode(SETTINGS.mcDuties) !== 'off') await stages.run('mc-duties', () => dutiesPoll());
     if (readAsksMode(SETTINGS.readAsks) === 'on' && !DEMO) await stages.run('read-asks', () => readAsksPass());
+    // #975: the pre-read verifier (a private lane: present only when src/preread.mjs is)
+    if (PREREAD && !DEMO) stages.run('preread', () => prereadPass());
+    // #962: the landing chain (observe: readings; on: the steps of rows filed under on). It also runs with the switch
+    // off once a pointer from a restart is on disk: the new process's version step reads it first.
+    if (!DEMO) stages.run('landing-chain', () => landingChain.pass({ after: outboxRun }));
     await stages.run('events', async () => { eventsCache = await getEvents(30); });
     const diskJob = snap.jobs.find((j) => j.label === 'disk:/');
     if (diskJob) maybeRemediate(diskJob.status, notifyLog).catch((e) => console.error('[remediate]', e.message));
@@ -1126,10 +1504,24 @@ async function poll() {
     maybeCiCostWatch({ root: ROOT, cfg: SETTINGS.ciCostWatch, now, record: (k, t) => recordEvent(k, t).catch(() => {}) })
       .catch((e) => console.error('[ci-cost]', e.message));
     if (!DEMO) maybeOperatingReading({ cfg: SETTINGS.operatingReading, ledger, owner: OWNER.id, now, record: (k, t) => recordEvent(k, t).catch(() => {}),
-      afterCreate: (t) => afterTaskChange(t, { wake: t.owner && !isOwner(t.owner) ? [t.owner] : [] }, 'board') })
+      afterCreate: (t) => afterTaskChange(t, { wake: t.owner && !isOwner(t.owner) ? [t.owner] : [] }, 'board'), extra: readingExtra })
       .catch((e) => console.error('[operating-reading]', e.message));
+    // weekly repo backup check (#905): read-only git over the watched repos; one low task per episode to Mission Control
+    if (!DEMO) maybeRepoWatch({ cfg: SETTINGS.repoWatch, agents: dirCache, ledger, now, record: (k, t) => recordEvent(k, t).catch(() => {}),
+      afterCreate: (t) => afterTaskChange(t, { wake: t.owner && !isOwner(t.owner) ? [t.owner] : [] }, 'board') })
+      .catch((e) => console.error('[repo-watch]', e.message));
     maybeRepoStats({ cfg: SETTINGS.repoStats, now, record: (k, t) => recordEvent(k, t).catch(() => {}) })
       .catch((e) => console.error('[repo-stats]', e.message));
+    // #963 PR 2a: the morning ring (brief on + relay on; observe = one "would ring" ticker line a day), THEN the weekly
+    // stale list (#906), which skips its own ring on a day the brief rang (its count is in the brief's body)
+    if (!DEMO) maybeMorningRing({ cfg: SETTINGS.brief, relay: SETTINGS.relay, secrets: SETTINGS.relay ? loadSecrets() : {}, now,
+      build: () => currentBrief(now.getTime()), record: (k, t) => recordEvent(k, t).catch(() => {}) })
+      .catch((e) => console.error('[brief-ring]', e.message))
+      .then(() => maybeStaleList({ cfg: SETTINGS.decidePage, view: decideCache, relay: SETTINGS.relay, secrets: SETTINGS.relay ? loadSecrets() : {}, now,
+        briefRang: () => briefMode(SETTINGS.brief) === 'on' && briefRangToday(now),
+        briefPending: () => briefMode(SETTINGS.brief) === 'on' && briefRingPending(now),
+        notify: (title, sub, body) => notify(title, sub, body), record: (k, t) => recordEvent(k, t).catch(() => {}) }))
+      .catch((e) => console.error('[stale-list]', e.message));
     if (!DEMO) maybeReleaseDrift({ cfg: SETTINGS.releaseDrift, ledger, now: now.getTime(), record: (k, t) => recordEvent(k, t).catch(() => {}),
       afterCreate: (t) => afterTaskChange(t, { wake: t.owner && !isOwner(t.owner) ? [t.owner] : [] }, 'board') })
       .catch((e) => console.error('[release-drift]', e.message));
@@ -1438,6 +1830,11 @@ const server = http.createServer(async (req, res) => {
       for (const c of sseClients) c.write(`data: ${JSON.stringify(payloadFor())}\n\n`);
       return sendJson(res, 200, { ok: true, items: r.items, until: r.until || null, attention: attentionView() });
     }
+    // daily brief (#963, src/brief.mjs): read-only; counts, the fleet line, the decide rows' count, the numbers
+    if (url.pathname === '/api/brief' && req.method === 'GET') {
+      if (DEMO || briefMode(SETTINGS.brief) === 'off') return sendJson(res, 404, { ok: false, msg: 'the brief is off (SETTINGS.brief)' });
+      return sendJson(res, 200, await currentBrief());
+    }
     // daily decision page (#788, src/decide-page.mjs): read-only; the buttons on it are the strip's
     if (url.pathname === '/api/decide' && req.method === 'GET') {
       if (decideMode(SETTINGS.decidePage) !== 'on') return sendJson(res, 404, { ok: false, msg: 'decision page is off (SETTINGS.decidePage)' });
@@ -1462,7 +1859,42 @@ const server = http.createServer(async (req, res) => {
       recordEvent('sys', `workspace opened: ${agent} (by the owner)`).catch(() => {});
       return sendJson(res, 200, { ok: true, agent, workspaceId: r.workspaceId });
     }
+    // Mission Control's duties (#964): the list (GET) and its changes (POST: Mission Control or the owner only). Under names
+    // on an unproven name is refused; in observe the change is kept and marked UNVERIFIED (wake, card, comment).
+    if (url.pathname === '/api/duties' && (req.method === 'GET' || req.method === 'POST')) {
+      if (DEMO || dutiesMode(SETTINGS.mcDuties) === 'off') return sendJson(res, 404, { ok: false, msg: 'duties are off (SETTINGS.mcDuties)' });
+      if (req.method === 'GET') {
+        const s = await dutyStore.load();
+        const now = Date.now();
+        return sendJson(res, 200, { ok: true, mode: dutiesMode(SETTINGS.mcDuties), onTime: s.onTime || 0, episodes: s.episodes || {},
+          duties: (s.duties || []).map((d) => ({ ...d, next: dutyNext(d, now) ? new Date(dutyNext(d, now)).toISOString() : null })) });
+      }
+      const b = await readBody(req);
+      try {
+        const me = await identify(b.who, { req });
+        if (!me.mc && !isOwner(me.name)) return sendJson(res, 403, { ok: false, msg: 'duties are set and ended by Mission Control or the owner' });
+        const check = await nameCheck(req, me.name, `duty ${String(b.op || '')}`);
+        if (!check.proven) throw unprovenRefusal(me.name, check.why, `a duty change`);
+        // in observe the name is still read, to mark the change (another session can say it is Mission Control)
+        const proven = CALLER.mode === 'on' ? true : nameVerdict(await evidenceOf(req), me.name, { isOwner, ownerToken: isDecider(req), boardToken: isBoardChild(req) }).proven;
+        const byId = new Map((await ledger.list()).map((t) => [t.id, t]));
+        const out = await dutyStore.step(async (s) => dutyOp(s, b, { by: me.name, unverified: !proven, now: Date.now(), taskOf: (id) => byId.get(Number(id)) }));
+        recordEvent(proven ? 'sys' : 'bad', `duties: ${out.line}`).catch(() => {});
+        await ledger.update(out.duty.task, { op: 'comment', actor: 'board', text: out.line }).catch(() => {});
+        return sendJson(res, 200, { ok: true, duty: out.duty, line: out.line, unverified: !proven });
+      } catch (e) {
+        if (e instanceof DutyError) return sendJson(res, e.status, { ok: false, msg: e.message });
+        throw e;
+      }
+    }
     // asks nobody sees (#787 part 3): the board's record, read-only (task ids, agent names, times; no comment text)
+    // #975 (private lane): the pre-read pass hands its raw answer back; the board child token only (V6), never an agent
+    if (url.pathname === '/api/preread/verdict' && req.method === 'POST') {
+      if (!PREREAD) return sendJson(res, 404, { ok: false, msg: 'no pre-read lane on this board' });
+      if (!isBoardChild(req)) return sendJson(res, 403, { ok: false, msg: 'the pre-read answer is taken from the board\'s own pass only' });
+      const r = await prereadVerdict(await readBody(req));
+      return sendJson(res, r.status, r.body);
+    }
     if (url.pathname === '/api/read-asks' && req.method === 'GET') {
       if (readAsksMode(SETTINGS.readAsks) !== 'on') return sendJson(res, 404, { ok: false, msg: 'read asks are off (SETTINGS.readAsks)' });
       const st = await readAsksStep(() => loadReadAsks());
@@ -1731,6 +2163,13 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 500, { ok: false, msg: 'the step could not be saved; the board log says why' });
       }
     }
+    // #994 track record (src/track-record.mjs, SETTINGS.trackRecord): counts per gate class, sub-shape, agent and repo.
+    // Read-only; no task title, command or comment text; decides and suggests nothing.
+    if (url.pathname === '/api/track-record' && req.method === 'GET') {
+      if (!trackOn()) return sendJson(res, 404, { ok: false, msg: 'the track record is off (SETTINGS.trackRecord)' });
+      const days = Number(url.searchParams.get('days')) === 90 ? 90 : 30;
+      return sendJson(res, 200, { ok: true, ...(await trackRecordView(days)) });
+    }
     // conversation view (src/conversation.mjs, SETTINGS.conversationView): what was said to one agent session and what
     // it answered, from the transcript's tail. Read-only. The session id is the only input; a path is never taken.
     if (url.pathname === '/api/conversation' && req.method === 'GET') {
@@ -1833,7 +2272,15 @@ const server = http.createServer(async (req, res) => {
       if (pmode !== 'off') packet = { mode: pmode, pr: prRead || null };
       // worktree-per-task: a close with the task's worktree still on disk gets a warning comment (never refused)
       const worktreeLeft = b.op === 'close' && prev?.links?.worktree && !DEMO ? await leftoverWorktree(prev.links.worktree).catch(() => null) : null;
-      const r = await ledger.update(tm[1], b, { decider, intake, typed, mc: me.mc, actorWs: me.ws, verified, from: via, surface, packet, worktreeLeft, ...(prRead ? { pr: prRead } : {}) });
+      // #963 PR 2a (MC's B1): a recommendation from a name the calling process does not back is kept on record and
+      // never shown on a row. Under names 'on' such a call was already refused above; in observe the board looks
+      // anyway (no evidence at all, caller evidence off, = not proven).
+      let recommendUnverified = null;
+      if (b.op === 'recommend' && !decider && !intake && CALLER.mode !== 'on') {
+        const v = nameVerdict(await evidenceOf(req).catch(() => null), me.name, { isOwner, ownerToken: isDecider(req), boardToken: isBoardChild(req) });
+        if (!v.proven) recommendUnverified = { why: v.why || 'not proven' };
+      }
+      const r = await ledger.update(tm[1], b, { decider, intake, typed, mc: me.mc, actorWs: me.ws, verified, from: via, surface, packet, worktreeLeft, recommendUnverified, ...(prRead ? { pr: prRead } : {}) });
       if (pmode === 'observe' && r.packet) recordEvent('sys', packetLine(r.task.id, r.packet)).catch(() => {});
       queueIntake(prev, r.task);
       // an approved gate gets its single-use grant BEFORE the agent is woken. afterDecision mints only
@@ -1966,8 +2413,9 @@ const server = http.createServer(async (req, res) => {
     }
     // static
     const evidenceOn = evidenceMode(SETTINGS.evidencePanel) === 'on';
-    const file = url.pathname === '/' ? (evidenceOn && url.searchParams.has('evidence') ? 'evidence.html' : setupOn && url.searchParams.has('setup') ? 'setup.html' : conversationOn && url.searchParams.has('conversation') ? 'conversation.html' : 'index.html') : url.pathname.slice(1);
+    const file = url.pathname === '/' ? (evidenceOn && url.searchParams.has('evidence') ? 'evidence.html' : setupOn && url.searchParams.has('setup') ? 'setup.html' : conversationOn && url.searchParams.has('conversation') ? 'conversation.html' : trackOn() && url.searchParams.has('record') ? 'record.html' : 'index.html') : url.pathname.slice(1);
     const safe = path.normalize(file).replace(/^(\.\.[/\\])+/, '');
+    if (!trackOn() && (safe === 'record.html' || safe === 'record.js')) { res.writeHead(404); return res.end('not found'); }
     if (!evidenceOn && safe === 'evidence.html') { res.writeHead(404); return res.end('not found'); }
     if (!setupOn && (safe === 'setup.html' || safe === 'setup.js')) { res.writeHead(404); return res.end('not found'); }
     if (!setupWrite && safe === 'setup-write.js') { res.writeHead(404); return res.end('not found'); }
@@ -1976,7 +2424,7 @@ const server = http.createServer(async (req, res) => {
     if (!full.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
     let body = await readFile(full).catch(() => null);
     if (!body) { res.writeHead(404); return res.end('not found'); }
-    if (safe === 'evidence.html' || safe === 'setup.html' || safe === 'conversation.html') body = String(body).replaceAll('%%BRAND%%', esc(SETTINGS.brand || 'Zulu Assistant'));
+    if (safe === 'evidence.html' || safe === 'setup.html' || safe === 'conversation.html' || safe === 'record.html') body = String(body).replaceAll('%%BRAND%%', esc(SETTINGS.brand || 'Zulu Assistant'));
     // the setup page carries the decision token and the forms' script only in mode 'write'
     if (safe === 'setup.html') body = String(body).replace('%%SETUP_WRITE%%', setupWrite ? `<meta name="mesh-decision" content="${decisionToken}">\n<meta name="board-boot" content="${BOOT_ID}">\n<script src="/setup-write.js" defer></script>` : '');
     if (safe === 'index.html') {

@@ -112,6 +112,13 @@ const HELP = `usage:
                                      --program: ask for a PROGRAM GO — once approved, the task's standing gate
                                      classes (merges into private repos, local launchd loads) run without a tap
   task.sh revoke-go <id> ["why"]     end the task's program go (it also ends when the task closes)
+  task.sh mc-read <id> <head> --base <main sha> --verdict accepted|sent_back   mission-control only: a read stamp
+                                     for exactly that head (full shas). An app change's push row carries the
+                                     one-decision profile only when the head's NEWEST stamp is accepted (#993); a
+                                     sent_back stamp is a record (#994 counts it). Never a decision.
+  task.sh recommend <id> "<one line>"   the task's owner agent or mission-control only: advice shown beside the
+                                     owner's row (whose words, when, the quote; never a decision). One line, 300
+                                     characters; the next one replaces it; dropped when the task closes.
   task.sh confirm-request <id> ["why"]   mission-control only: a task filed by a caller the board could not
                                      verify (names enforced) really is the named requester's. Until then that
                                      name has no requester standing on it. The owner confirms on the board.
@@ -207,6 +214,20 @@ async function task(sub, pos, flags) {
       return patch({ op: 'revoke_go', text: note(1) });
     case 'confirm-request':
       return patch({ op: 'request_confirm', text: note(1) });
+    case 'mc-read': {
+      // #993 A1: Mission Control's read stamp for exactly one head, against the main it read it on (mission-control only)
+      const head = pos[1]; const base = flags.base; const verdict = flags.verdict;
+      if (!/^[0-9a-f]{40}$/i.test(String(head || '')) || !/^[0-9a-f]{40}$/i.test(String(base || '')) || !['accepted', 'sent_back'].includes(verdict))
+        die('mc-read needs the full head, --base and --verdict: task.sh mc-read <id> <40-char head> --base <40-char main sha> --verdict accepted|sent_back');
+      return patch({ op: 'mc_read', head, base, verdict });
+    }
+    case 'recommend': {
+      // #963 PR 2a: one line of advice beside the row the owner decides on (owner agent or mission-control only)
+      if (!note(1)) die('recommend needs one line: task.sh recommend <id> "<what you recommend and why>"');
+      const r = await patch({ op: 'recommend', text: note(1) });
+      if (r.task?.recommendation?.log?.at(-1)?.unverified) console.log('  ⚠ kept on record only: the board could not verify your name, so the row does not show it');
+      return r;
+    }
     case 'approved-in-pane': {
       // `--decline "<text>"` parses the text as the flag's value — accept it either way
       const r = await patch({ op: 'record_decision', decision: flags.decline ? 'decline' : 'approve',
@@ -353,6 +374,11 @@ async function task(sub, pos, flags) {
       // a request the board could not verify: said from the task's own field, however long the task has grown
       if (unverifiedLine(t)) console.log(`  ⚠ ${unverifiedLine(t)}`);
       else if (t.unverified?.confirmed) console.log(`  request confirmed as ${t.unverified.confirmed.as}'s by ${t.unverified.confirmed.by} (${String(t.unverified.confirmed.at).slice(5, 16)}); it was filed unverified`);
+      // #963 PR 2a: the recommendations on record (here in full, also the ones a row never shows)
+      for (const f of ['agent', 'mc']) {
+        const x = t.recommendation?.[f];
+        if (x) console.log(`  ${f === 'mc' ? 'Mission Control' : x.by} recommends (${String(x.at).slice(5, 16)}${x.unverified ? `; name NOT verified: ${x.unverified}; not shown on the board` : ''}): ${x.text}`);
+      }
       for (const c of t.comments.slice(-10)) console.log(`  ${c.at.slice(5, 16)} ${c.who}: ${c.text}`);
       return;
     }
@@ -427,6 +453,32 @@ async function main() {
     const r = await api('POST', '/api/mesh/send', { to, text, from: await whoami(flags), task: flags.task, wake: Boolean(flags.wake) });
     console.log(r.delivered ? `delivered to ${r.to}` : r.queued ? `queued for ${r.to}: ${r.reason}` : (r.msg || JSON.stringify(r)));
     if (r.unverifiedSender) console.log('  ⚠ the board could not verify your name: the message goes out marked as from an unverified sender');
+    return;
+  }
+
+  // #964 Mission Control's duties, kept by the board (Mission Control or the owner):
+  //   duty list · duty add --task N --when "daily 08:30" "<what to read>" · duty done dN · duty end dN "<why>" · duty pick N
+  if (cmd === 'duty') {
+    const { pos, flags } = parse(rest);
+    if (!sub || sub === 'list') {
+      const r = await api('GET', '/api/duties');
+      const live = r.duties.filter((d) => !d.endedAt);
+      if (!live.length) return console.log(`(no duties · ${r.mode})`);
+      for (const d of live) {
+        console.log(d.kind === 'pick' ? `${d.id}  pick watch on #${d.task}  (by ${d.by}${d.unverified ? ', UNVERIFIED' : ''})`
+          : `${d.id}  ${d.when.padEnd(20)} #${d.task}  ${d.what}  (by ${d.by}${d.unverified ? ', UNVERIFIED' : ''}${d.lastSent ? `; fired ${d.lastSent.slice(5, 16)}Z${d.ackAt ? ', done' : ''}` : ''}${d.next ? `; next ${d.next.slice(5, 16)}Z` : ''})`);
+      }
+      return console.log(`(${r.mode}; fired on time ${r.onTime})`);
+    }
+    const who = await whoami(flags);
+    const body = sub === 'add' ? { op: 'add', task: flags.task, when: flags.when, what: pos.join(' '), agent: flags.agent }
+      : sub === 'pick' ? { op: 'pick', task: pos[0] }
+      : sub === 'done' ? { op: 'done', id: pos[0] }
+      : sub === 'end' ? { op: 'end', id: pos[0], why: pos.slice(1).join(' ') }
+      : die('usage: mesh-cli.mjs duty list | add --task N --when "<when>" "<what>" | done dN | end dN "<why>" | pick N');
+    const r = await api('POST', '/api/duties', { ...body, who });
+    console.log(r.line);
+    if (r.unverified) console.log('  ⚠ the board could not verify your name: the duty is marked UNVERIFIED');
     return;
   }
 

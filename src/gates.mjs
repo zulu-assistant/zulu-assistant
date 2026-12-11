@@ -147,6 +147,8 @@ export function normalizeForTriggers(text) {
 
 /** ERE trigger lines for a policy: rule triggers + keyword triggers (condition B). */
 export function triggerLines(policy, opts = {}) { return triggerSpecs(policy, opts).map((t) => t.ere); }
+/** #981: the `when` of the container rules: their fast-path lines only route (G1), and they make no program "ruled" for runners. */
+const CONTAINER_RULE_WHENS = new Set(['containerInside', 'containerLifecycle']);
 /** The lines with what the board needs to know about each: `live` lines are also matched against the call's folder. */
 function triggerSpecs(policy, opts = {}) {
   const lines = new Set(); const liveLines = new Set(); const plain = new Set(); const routeLines = new Set();   // route lines send the call to the rules and never decide a hold by themselves
@@ -215,6 +217,10 @@ function triggerSpecs(policy, opts = {}) {
           // folder names, note titles and report text). Its lines only ROUTE the call to the rule, which reads the
           // parsed command (#571); `programHides` keeps what the line caught where the program itself can hide.
           out.add(re, true); programOf.set(re, r.bin);
+        } else if (CONTAINER_RULE_WHENS.has(r.when)) {
+          // #981 (MC's G1): the container rules read the parsed command; the program's name in a heredoc program, a
+          // note or a printed line is no container call, so these lines only ROUTE (never make a body opaque)
+          out.add(re, true);
         } else
         out.add(r.when === 'liveCheckout' && r.argsAny?.length && !r.args ? liveBin(r.bin, r.argsAny) : re);
       } else if (r.flagsAny?.length) out.add(flagsEre(r.flagsAny));
@@ -343,11 +349,13 @@ export function triggerText({ tool, command, filePath }) {
 // Splits a command line into simple commands. $(…), backticks, <(…), bash -c strings
 // and heredocs fed to a shell are parsed recursively (they execute). Heredocs fed to
 // anything else are data; fed to an interpreter they are opaque when they hold a keyword.
+// #988: the words that may stand before a brace that opens a group (`then {…}`, `! {…}`)
+const GROUP_LEAD = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', 'coproc', 'noglob', 'nocorrect']);
 export function parseCommand(src, depth = 0, opts = {}) {
   // opts.nocaseBin: the disk ignores letter case, so `GH` runs gh: program names are read in lower case
   if (depth > MAX_DEPTH) return { cmds: [], data: [], opaque: ['nesting too deep'] };
   const cmds = []; const data = []; const opaque = [];
-  let cur = newCmd(''); let tok = null; let i = 0; const s = String(src ?? '');
+  let cur = newCmd(''); let tok = null; let i = 0; const s = String(src ?? ''); let braceOpen = 0;
   const pendingDocs = [];
   const endTok = () => { if (tok != null) { cur.raw.push(tok); tok = null; } };
   // a word that follows `>` or `<<<` is that operator's target however it is written: bare, quoted or
@@ -433,7 +441,14 @@ export function parseCommand(src, depth = 0, opts = {}) {
       endCmd(sep); i += sep.length; continue;
     }
     if (ch === '(' || ch === ')') { endCmd(ch); i++; continue; }
-    if ((ch === '{' || ch === '}') && tok == null && /[\s;]|$/.test(s[i + 1] ?? '')) { endCmd(ch); i++; continue; }
+    // #988: zsh (the Bash tool's shell here) runs a group written without spaces (`{gh pr merge 3}`). A brace in
+    // COMMAND position (no word yet, or only GROUP_LEAD words before it) opens or closes a group whatever follows it;
+    // while a group is open, a `}` at a word's end closes it (the word keeps its other characters); anywhere else a
+    // brace is part of a word (`{}`, `{a,b}`, `-I{}`). The old test (`/[\s;]|$/`, unanchored, always true) ended the
+    // command at ANY word starting with a brace: the words after a placeholder were lost, the next word read as a program.
+    const atCommand = tok == null && cur.raw.every((w) => GROUP_LEAD.has(w));
+    if (ch === '{' && atCommand) { braceOpen += 1; endCmd(ch); i++; continue; }
+    if (ch === '}' && (atCommand || (braceOpen > 0 && (i + 1 >= s.length || /[\s;&|()]/.test(s[i + 1]))))) { if (braceOpen > 0) braceOpen -= 1; endCmd(ch); i++; continue; }
     if (ch === '<' || ch === '>') {
       if (s.startsWith('<<<', i)) { endTok(); i += 3; cur.herestringNext = true; continue; }
       if (s.startsWith('<<', i)) {
@@ -645,7 +660,9 @@ export function classify(input, policy, ctx = {}) {
   const mode = (n) => (CHECK_MODES.includes(ctx.checks?.[n]) ? ctx.checks[n] : checkMode(policy, n));
   const enforced = CHECKS.filter((n) => mode(n) === 'enforce');
   const observed = CHECKS.filter((n) => mode(n) === 'observe');
-  const r = settleDryForm(classifyWith(input, policy, ctx, new Set(enforced)), input, policy, ctx, new Set(enforced));
+  let r = settleDryForm(classifyWith(input, policy, ctx, new Set(enforced)), input, policy, ctx, new Set(enforced));
+  // #981 E2: an inline program that names a container program and a listed production container or stack
+  if (r.verdict === 'clear') r = mentionGate(input, policy, ctx) || r;
   // engineStart reads every session an agent starts from its shell, and holds only the forms that weaken the
   // gate: a plain start is a reading in observe AND at enforce, so that pass runs while the check is not off
   const reading = observed.length || enforced.includes('engineStart');
@@ -933,7 +950,9 @@ function classifyWith(input, policy, ctx, on) {
   if (on.has('runners') || wordBins.size) {
     const all = on.has('runners');
     const low = lowBin;
-    const ruledBins = new Set(classes.flatMap((cl) => (cl.rules || []).map((r) => r.bin).filter(Boolean).map(low)));
+    // (#981: the production-container rules judge the container and the verb, not what the words run, so they do not
+    // make docker a "ruled" program here: `docker exec c gh pr merge 3` is still read for the call inside, any container)
+    const ruledBins = new Set(classes.flatMap((cl) => (cl.rules || []).filter((r) => !CONTAINER_RULE_WHENS.has(r.when)).map((r) => r.bin).filter(Boolean).map(low)));
     for (const c of runnable) {
       // (launchctl submit … -- <command> is the one ruled program that runs its words, later)
       const submit = c.bin === 'launchctl' && c.tokens[1] === 'submit' && c.tokens.includes('--');
@@ -1296,6 +1315,8 @@ function ruleMatch(r, c, input, policy, ctx, only) {
   if (r.when === 'boardProcess') return killsBoard(c, input, ctx);
   if (r.when === 'ghApiWrite') return ghApiWrite(c);
   if (r.when === 'ghPublicRepo') return ghPublicRepo(c, input, policy, ctx);
+  if (r.when === 'containerInside') return containerReach(c, input, policy, ctx).inside;
+  if (r.when === 'containerLifecycle') return containerReach(c, input, policy, ctx).lifecycle;
   if (r.when === 'curlWrite') return curlWrite(c);
   if (r.when === 'browserAction') return browserAction(c, ctx);
   if (r.when === 'uiScript') return uiScript(c, input);
@@ -1785,6 +1806,393 @@ function ghPublicRepo(c, input, policy, ctx) {
   const what = `gh ${positionals(c).slice(0, 2).join(' ')}`;
   if (!slug) return input.cwdUnread ? `${what} with no repo named, ${unreadWhere('--repo <owner/name>')} (public repos are on a list)` : `${what} on a repo the gate cannot resolve (public repos are on a list)`;
   return lists.some((g) => globMatch(String(g).toLowerCase(), String(slug).toLowerCase())) ? `${what} on public repo ${slug}` : null;
+}
+// ── #981: production containers (an agent piped scripts into a running production container and used the
+// credentials in its environment). Class `container-exec`: anything run INSIDE a listed container, a copy in or out, or a
+// read of its environment (inspect without a safe format, compose config). Class `deploy`: a lifecycle verb on a
+// listed container or compose project. The lists live in the RULES file (`productionContainers`: names;
+// `productionCompose`: [{ project, folder, containers }]), never the registry (not a gate file). A container, project
+// or daemon the gate cannot tell is held. Empty lists = nothing is listed (a public install lists its own).
+const DOCKER_BINS = new Set(['docker', 'podman', 'nerdctl']);
+const DOCKER_GLOBAL_VALUE = new Set(['-H', '--host', '--context', '-c', '--config', '-l', '--log-level', '--tlscacert', '--tlscert', '--tlskey']);
+const DOCKER_REMOTE = new Set(['-H', '--host', '--context', '-c']);
+const COMPOSE_VALUE = new Set(['-f', '--file', '-p', '--project-name', '--project-directory', '--env-file', '--profile', '--ansi', '--parallel', '--progress']);
+const EXEC_VALUE = new Set(['-e', '--env', '--env-file', '-u', '--user', '-w', '--workdir', '--detach-keys', '--index']);
+const RUN_VALUE = new Set(['-e', '--env', '--env-file', '-u', '--user', '-w', '--workdir', '--name', '-v', '--volume', '-p', '--publish', '--entrypoint', '--network', '--net',
+  '--pid', '--ipc', '--volumes-from', '-l', '--label', '--mount', '-m', '--memory', '--cpus', '--platform', '--restart', '--hostname', '-h', '--add-host', '--dns', '--cap-add',
+  '--cap-drop', '--device', '--tmpfs', '--log-driver', '--log-opt', '--health-cmd', '--pull']);
+/** Container verbs that run something inside, attach to it, copy, or read its environment. */
+const INSIDE_VERBS = new Set(['exec', 'attach', 'cp', 'inspect', 'commit', 'export', 'run']);
+/** Lifecycle verbs held as `deploy` on a listed container or project (#981 add 3: every one read clear before). */
+const LIFECYCLE_VERBS = new Set(['up', 'down', 'build', 'pull', 'create', 'start', 'stop', 'restart', 'kill', 'rm', 'pause', 'unpause', 'update', 'rename']);
+const dynamic = (w) => /[$`]/.test(String(w ?? ''));
+/** A container id or id prefix (docker takes any unique prefix): hex only, 3 to 64 characters. */
+const HEX_ID = /^[0-9a-f]{3,64}$/i;
+/** `a` is the folder `b` or inside it (letter case per the platform). */
+const withinPath = (a, b, ctx) => { const x = nocaseOf(ctx).nocase ? String(a).toLowerCase() : String(a); const y = nocaseOf(ctx).nocase ? String(b).toLowerCase() : String(b); return x === y || x.startsWith(y.endsWith('/') ? y : `${y}/`); };
+/** The project name compose makes of a folder: its base name lowercased, only a-z 0-9 _ -, leading non-alphanumerics dropped. */
+export const composeSlug = (folder) => path.basename(String(folder || '')).toLowerCase().replace(/[^a-z0-9_-]/g, '').replace(/^[^a-z0-9]+/, '');
+/** Skip a command's options (`valued` take the next word); → { opts: [[flag, value]], rest }. */
+function optsThen(words, valued) {
+  const opts = []; let i = 0;
+  while (i < words.length && words[i].startsWith('-') && words[i] !== '-') {
+    const w = words[i]; const f = w.split('=')[0];
+    if (valued.has(f) && !w.includes('=')) { opts.push([f, words[i + 1]]); i += 2; } else { opts.push([f, w.includes('=') ? w.slice(w.indexOf('=') + 1) : true]); i += 1; }
+  }
+  return { opts, rest: words.slice(i) };
+}
+/**
+ * One docker / podman / nerdctl / docker-compose call against the rules file's lists. Pure but for
+ * `ctx.triageProven` (set by the gate service from caller evidence). → { inside: reason|null, lifecycle: reason|null }
+ */
+export function containerReach(c, input, policy, ctx = {}) {
+  const none = { inside: null, lifecycle: null };
+  const names = listOr('@productionContainers', policy).map(String);
+  const stacks = (policy?.lists?.productionCompose || []).filter((s) => s && typeof s === 'object' && s.project);
+  if (!names.length && !stacks.length) return none;
+  const bin = path.basename(String(c.bin || ''));
+  const text = String(input.command || '');
+  let words = c.tokens.slice(1);
+  let remote = /(^|[\s;&|(])(DOCKER_HOST|DOCKER_CONTEXT|CONTAINER_HOST)=/.test(text);
+  let compose = bin === 'docker-compose';
+  if (!compose) {
+    if (!DOCKER_BINS.has(progName(bin)) && !DOCKER_BINS.has(bin)) return none;
+    const g = optsThen(words, DOCKER_GLOBAL_VALUE);
+    if (g.opts.some(([f]) => DOCKER_REMOTE.has(f))) remote = true;
+    words = g.rest;
+    if (words[0] === 'container') words = words.slice(1);
+    if (words[0] === 'compose') { compose = true; words = words.slice(1); }
+  }
+  const listed = (n) => names.includes(String(n)) || stacks.some((s) => (s.containers || []).includes(String(n)));
+  const where = remote ? ' on another docker daemon (cannot be told)' : '';
+  // G2: a container named by its id (or an id prefix) cannot be tied to a name by the gate: held like a variable
+  const unsure = (n) => dynamic(n) || (HEX_ID.test(String(n ?? '')) && !listed(n));
+  const home = (x) => String(x).replace(/^~(?=\/|$)/, ctx.home || '~');
+  const cwdKnown = input.cwd && !(input.folderUnread || input.cwdUnread || input.cwdUnknown || input.folderUnsure);
+  // a path as the call means it: $PWD / $(pwd) are the call's folder, ~ and $HOME the home folder; anything else
+  // dynamic (or a relative path from a folder the gate was not told) = null (cannot be told)
+  const pathOf = (p) => {
+    let s = String(p ?? '');
+    if (cwdKnown) s = s.replace(/^(\$PWD|\$\{PWD\}|\$\(pwd\)|`pwd`)(?=\/|$)/, input.cwd);
+    if (ctx.home) s = s.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, ctx.home);
+    s = home(s);
+    if (dynamic(s)) return null;
+    if (!path.isAbsolute(s)) return cwdKnown ? path.resolve(input.cwd, s) : null;
+    return path.resolve(s);
+  };
+  // G4: a folder that is a listed stack's folder or inside it (compose looks up parent folders for its file)
+  const stackOfFolder = (abs) => abs && stacks.find((s) => s.folder && withinPath(abs, path.resolve(home(s.folder)), ctx));
+  if (compose) {
+    const o = optsThen(words, COMPOSE_VALUE);
+    const val = (...fs) => o.opts.find(([f]) => fs.includes(f))?.[1];
+    const verb = o.rest[0];
+    const inside = ['exec', 'run', 'cp', 'config', 'convert', 'attach'].includes(verb);
+    const life = LIFECYCLE_VERBS.has(verb);
+    if (!verb || (!inside && !life && !dynamic(verb))) return none;
+    // the project as compose reads it: -p, then COMPOSE_PROJECT_NAME in the call, then the folder (--project-directory,
+    // -f's folder, the call's folder). A listed stack also matches by its folder (a .env there may rename the project).
+    const envName = /(?:^|[\s;&|(])COMPOSE_PROJECT_NAME=("?)([^\s"';&|]+)\1/.exec(text)?.[2];
+    const p = val('-p', '--project-name') ?? envName;
+    const f = val('-f', '--file');
+    const dir = val('--project-directory') ?? (f && !dynamic(f) ? path.dirname(path.resolve(input.cwd || '/', String(f))) : input.cwd);
+    const unreadFolder = !p && (input.folderUnread || input.cwdUnread || input.cwdUnknown || input.folderUnsure || !dir);
+    const unread = remote || dynamic(p) || dynamic(dir) || dynamic(f) || unreadFolder;
+    const absDir = dir && !dynamic(dir) ? path.resolve(home(dir)) : null;
+    const stack = p != null && !dynamic(p) ? stacks.find((s) => String(s.project) === String(p))
+      : stackOfFolder(absDir) || stacks.find((s) => absDir && String(s.project) === composeSlug(absDir));
+    if (!stack && !unread) return none;
+    // MC's read of 6660c90 (item 2): a verb the gate cannot tell on a listed stack
+    if (dynamic(verb)) return stack ? { inside: `docker compose with a verb the gate cannot tell on the production stack ${stack.project}`, lifecycle: null } : none;
+    const what = `docker compose ${verb} ${stack ? `on the production stack ${stack.project}` : `on a compose project the gate cannot tell${where}`}`;
+    if (inside) return { inside: verb === 'config' || verb === 'convert' ? `${what} (it prints the resolved environment)` : what, lifecycle: null };
+    return { inside: null, lifecycle: what };
+  }
+  const verb = words[0]; const args = words.slice(1);
+  if (!verb) return none;
+  // MC's read of 6660c90 (item 2): a verb from a substitution or a variable with a listed container among the words
+  if (dynamic(verb) && args.some(listed)) return { inside: `docker with a verb the gate cannot tell on the production container ${args.find(listed)}${where}`, lifecycle: null };
+  if (verb === 'run') {
+    const o = optsThen(args, RUN_VALUE);
+    const JOIN = ['--network', '--net', '--pid', '--ipc'];
+    const joined = o.opts.map(([f, v]) => (f === '--volumes-from' ? v : JOIN.includes(f) && /^container:/.test(String(v)) ? String(v).slice(10) : null)).filter((v) => v != null);
+    if (joined.some(unsure) || (remote && joined.length)) return { inside: `docker run joins a container the gate cannot tell${where}`, lifecycle: null };
+    const hit = joined.find(listed);
+    if (hit) return { inside: `docker run joins the production container ${hit}`, lifecycle: null };
+    // G6: the docker socket mounted, or a listed stack's folder (or anything in it); G3: the stack's env file.
+    // A source the gate cannot resolve is held only when it could be such a path (a bind, not a named volume).
+    const sources = [];
+    for (const [f, v] of o.opts) {
+      if (f === '-v' || f === '--volume') { const src = String(v ?? '').split(':')[0]; if (/^[./~$`]/.test(src)) sources.push(['mount', src]); }
+      else if (f === '--mount') { const src = /(?:^|,)(?:source|src)=([^,]*)/.exec(String(v ?? ''))?.[1]; if (src != null && (/(?:^|,)type=bind/.test(String(v)) || /^[./~$`]/.test(src))) sources.push(['mount', src]); }
+      else if (f === '--env-file') sources.push(['env', String(v ?? '')]);
+    }
+    for (const [kind, src] of sources) {
+      const label = kind === 'env' ? 'an env file' : 'a mount';
+      if (/docker\.sock(?:$|\/)/.test(src)) return { inside: 'docker run mounts the docker socket (it reaches every container, the production ones too)', lifecycle: null };
+      const abs = pathOf(src);
+      if (abs == null) return { inside: `docker run with ${label} the gate cannot resolve (${src}); production stacks are on a list`, lifecycle: null };
+      if (/(^|\/)docker\.sock$/.test(abs)) return { inside: 'docker run mounts the docker socket (it reaches every container, the production ones too)', lifecycle: null };
+      const s = stackOfFolder(abs);
+      if (s) return { inside: `docker run with ${label} from the production stack ${s.project}'s folder${kind === 'env' ? ' (its environment)' : ''}`, lifecycle: null };
+    }
+    if (remote && sources.length) return { inside: `docker run with ${sources[0][0] === 'env' ? 'an env file' : 'a mount'}${where}`, lifecycle: null };
+    return none;
+  }
+  // G5: what a prune or a volume removal takes away cannot be told (a listed container's volumes included): deploy
+  const sub = args.find((w) => !String(w).startsWith('-'));
+  // (image, network and builder prunes hold no container data and stay free)
+  if (verb === 'prune' || (['system', 'volume'].includes(verb) && sub === 'prune') || (verb === 'volume' && ['rm', 'remove'].includes(sub))) {
+    return { inside: null, lifecycle: `docker ${verb === 'prune' ? 'container prune' : `${verb} ${sub}`}${where} (what it removes cannot be told; production containers are listed)` };
+  }
+  if (verb === 'cp') {
+    const o = optsThen(args, new Set());
+    const sides = o.rest.slice(0, 2).map((w) => (/^[^/.~-][^:/]*:/.test(w) ? w.slice(0, w.indexOf(':')) : null)).filter((v) => v != null);
+    if (sides.some(unsure) || (remote && sides.length)) return { inside: `docker cp with a container the gate cannot tell${where}`, lifecycle: null };
+    const hit = sides.find(listed);
+    return hit ? { inside: `docker cp ${String(o.rest[0]).startsWith(`${hit}:`) ? 'out of' : 'into'} the production container ${hit}`, lifecycle: null } : none;
+  }
+  if (verb === 'inspect') {
+    const o = optsThen(args, new Set(['-f', '--format', '--type']));
+    const fmt = o.opts.find(([fl]) => fl === '-f' || fl === '--format')?.[1];
+    const safe = typeof fmt === 'string' && !dynamic(fmt) && !/\.Config\b|\.Env\b|\bjson\s+\.\s*}}|{{\s*\.\s*}}|{{\s*json\s*}}/.test(fmt);
+    if (safe) return none;
+    if (o.rest.some(unsure) || (remote && o.rest.length)) return { inside: `docker inspect of a container the gate cannot tell${where} (it prints the environment)`, lifecycle: null };
+    const hit = o.rest.find(listed);
+    return hit ? { inside: `docker inspect of the production container ${hit} (it prints the environment; a --format naming no .Config or .Env is free)`, lifecycle: null } : none;
+  }
+  if (INSIDE_VERBS.has(verb)) {
+    const o = optsThen(args, verb === 'exec' ? EXEC_VALUE : new Set(['-m', '--message', '-o', '--output', '--detach-keys', '-c', '--change']));
+    const target = o.rest[0];
+    if (target == null) return none;
+    if (unsure(target) || remote) return { inside: `docker ${verb} ${verb === 'commit' || verb === 'export' ? 'of' : 'into'} a container the gate cannot tell${where}`, lifecycle: null };
+    return listed(target) ? { inside: `docker ${verb} ${verb === 'commit' || verb === 'export' ? 'of' : 'into'} the production container ${target}`, lifecycle: null } : none;
+  }
+  if (LIFECYCLE_VERBS.has(verb)) {
+    const o = optsThen(args, new Set(['-t', '--time', '-s', '--signal', '--memory', '-m', '--cpus', '--restart']));
+    const targets = o.rest;
+    if (targets.some(unsure) || (remote && targets.length)) return { inside: null, lifecycle: `docker ${verb} of a container the gate cannot tell${where}` };
+    const hit = targets.find(listed);
+    if (!hit) return none;
+    // MC's choice (#981): the triage pass keeps ONE plain restart of a listed container, only when the board proved the
+    // caller is that launchd job (ctx.triageProven: caller evidence, never a declared name)
+    if (verb === 'restart' && ctx.triageProven && targets.length === 1 && o.opts.every(([fl]) => fl === '-t' || fl === '--time')) return none;
+    return { inside: null, lifecycle: `docker ${verb} of the production container ${hit}` };
+  }
+  return none;
+}
+/**
+ * #981 part 2 (MC's E2): an inline program (a heredoc or here-string handed to an interpreter, or `-c`/`-e` code)
+ * whose text names a container program word AND a listed container, stack project or stack folder. The gate cannot
+ * read what such a program runs, so it is held as container-exec. → the reason, or null. Pure.
+ */
+export function containerProgramMention(input, policy, ctx = {}) {
+  const names = listOr('@productionContainers', policy).map(String);
+  const stacks = (policy?.lists?.productionCompose || []).filter((s) => s && typeof s === 'object' && s.project);
+  if (!names.length && !stacks.length) return null;
+  const command = String(Array.isArray(input?.command) ? input.command.join(' ') : input?.command ?? '');
+  if (!/docker|podman|nerdctl/i.test(command)) return null;
+  let parsed; try { parsed = parseCommand(command, 0, {}); } catch { return null; }
+  const bodies = [];
+  const whatOf = new Map();
+  let piped = null;
+  const program = /(^|[^A-Za-z0-9_.-])(docker|podman|nerdctl|docker-compose)([^A-Za-z0-9_-]|$)/;
+  for (const c of parsed.cmds || []) {
+    if (c.interpretedBody != null) bodies.push(String(c.interpretedBody));
+    const bin = c.bin || c.asBin;
+    if (bin) bodies.push(...inlineBodies(path.basename(String(bin)), c.tokens || []));
+    // #981 follow-up (limit 1): a shell or an interpreter that reads its program from a pipe (`echo "docker exec …" | sh`,
+    // `printf … | python3 -`) runs text the gate does not parse as commands: the whole call is read as that program
+    if (!piped && bin && (c.sepBefore === '|' || c.sepBefore === '|&') && readsPipedProgram(c, bin)) piped = `${path.basename(String(bin))} reads its program from a pipe`;
+    // MC's read of 6660c90 (item 1): a command the gate does not read as the container program it runs. A word that runs
+    // its own words or a command string (eval, watch, ssh, su, script, tmux, trap, at, find's exec forms, xargs and
+    // parallel whose container program is not read …) is judged by its own text; a variable or substitution in program
+    // position and an alias given a container program by the whole call's text. Whatever the runners switch says.
+    const t = unreadContainerRun(c, command, program);
+    if (t) { bodies.push(t.text); whatOf.set(t.text, t.what); }
+  }
+  if (piped) bodies.push(command);
+  const word = (w) => new RegExp(`(^|[^A-Za-z0-9_.-])${jsEsc(w)}([^A-Za-z0-9_-]|$)`);
+  const homeOf = (f) => String(f).replace(/^~(?=\/|$)/, ctx.home || '~');
+  const containers = [...names, ...stacks.flatMap((s) => (s.containers || []).map(String))];
+  for (const b of bodies) {
+    if (!program.test(b)) continue;
+    const what = whatOf.get(b) || (piped && b === command ? `a call where ${piped} and names a container program` : 'an inline program that names a container program');
+    const c = containers.find((n) => word(n).test(b));
+    if (c) return `${what} and the production container ${c} (what it runs cannot be read)`;
+    const s = stacks.find((x) => word(String(x.project)).test(b) || (x.folder && (b.includes(String(x.folder)) || b.includes(homeOf(x.folder)) || b.includes(path.basename(String(x.folder))))));
+    if (s) return `${what} and the production stack ${s.project} (what it runs cannot be read)`;
+  }
+  return null;
+}
+// words that run what follows them or a command string, read here whatever the runners switch says (MC's read of 6660c90)
+const CONTAINER_RUNNERS = new Set([...INDIRECT, ...COMMAND_STRING_BINS, ...RUNS_FIRST_WORD, 'nohup', 'busybox']);
+/**
+ * One parsed command that runs something the gate does not read as a container program, or null:
+ * → { text, what } (the text to look in for a container program word and a listed name). Pure.
+ */
+function unreadContainerRun(c, command, program) {
+  const own = String(c.text ?? (c.tokens || []).join(' '));
+  if (c.dynamicBin) return { text: command, what: `a call with a variable or substitution in program position (${String(c.tokens?.[0] ?? '').slice(0, 40)}) that names a container program` };
+  const bin = c.bin ? progName(path.basename(String(c.bin))) : null;
+  if (!bin) return null;
+  if (bin === 'alias' && (c.tokens || []).slice(1).some((w) => /=['"]?(docker|podman|nerdctl|docker-compose)\b/.test(String(w)))) return { text: command, what: 'a call that gives an alias a container program' };
+  const findExec = bin === 'find' && (c.tokens || []).some((w) => FIND_EXEC.has(w));
+  if (!findExec && !CONTAINER_RUNNERS.has(bin)) return null;
+  if (!program.test(own)) return null;
+  return { text: own, what: `${bin}${findExec ? ' -exec' : ''} runs a command that names a container program` };
+}
+/** A shell or interpreter command that takes its program from standard input: no `-c`/`-e` code and no script word. */
+function readsPipedProgram(c, bin) {
+  const b = path.basename(String(bin));
+  const flagsOnly = (c.tokens || []).slice(1).every((t) => String(t).startsWith('-'));
+  if (isShell(b)) return !!c.readsStdin || (!c.inlinedC && flagsOnly);
+  if (!isInterpreter(b) || inlineBodies(b, c.tokens || []).length) return false;
+  return flagsOnly;    // `python3`, `python3 -`, `node -`, `ruby -w`
+}
+// xargs / parallel options that take the next word as their value (GNU and BSD spellings)
+const XARGS_VALUE = new Set(['-a', '-d', '-E', '-I', '-J', '-L', '-n', '-P', '-R', '-s', '-S', '--arg-file', '--delimiter', '--eof', '--max-lines', '--max-args', '--max-procs', '--max-chars', '--process-slot-var']);
+const PARALLEL_VALUE = new Set(['-j', '-N', '-n', '-L', '-I', '-S', '-a', '-d', '-E', '-C', '--jobs', '--max-args', '--max-lines', '--sshlogin', '--arg-file', '--delimiter', '--colsep', '--joblog', '--results', '--tmpdir', '--workdir', '--timeout', '--delay', '--retries', '--env']);
+const ARG_MARK = '$ARG';
+/**
+ * #981 follow-up (limit 2): a container program run by xargs or parallel. The words they add come from their input
+ * (a pipe, `-a file`, a redirect), which the gate does not read: a placeholder (`-I{}`, `-I %`, `-J %`, `-i`,
+ * `--replace`, parallel's `{…}`) and the words xargs appends at the end are read as a name the gate cannot tell; the
+ * container program's own words are read as written. → { inside, lifecycle } like containerReach. Pure.
+ */
+export function containerRunnerReach(c, input, policy, ctx = {}) {
+  const none = { inside: null, lifecycle: null };
+  const runner = path.basename(String(c.bin || ''));
+  if (runner !== 'xargs' && runner !== 'parallel') return none;
+  const t = (c.tokens || []).slice(1).map(String);
+  const valued = runner === 'xargs' ? XARGS_VALUE : PARALLEL_VALUE;
+  let repl = runner === 'parallel' ? '{}' : null; let i = 0;
+  while (i < t.length && t[i].startsWith('-') && t[i] !== '-') {
+    const w = t[i];
+    if (w === '--') { i += 1; break; }
+    const eq = w.startsWith('--') && w.includes('=');
+    const f = eq ? w.slice(0, w.indexOf('=')) : w; const v = eq ? w.slice(w.indexOf('=') + 1) : null;
+    if (runner === 'xargs') {
+      if (f === '-I' || f === '-J') { repl = t[i + 1]; i += 2; continue; }
+      if (/^-[IJ]./.test(w)) { repl = w.slice(2); i += 1; continue; }
+      if (f === '-i' || f === '--replace') { repl = v ?? '{}'; i += 1; continue; }
+      if (/^-i./.test(w)) { repl = w.slice(2); i += 1; continue; }
+    } else if (f === '-I' || f === '--replace') { repl = v ?? t[i + 1]; i += v != null ? 1 : 2; continue; }
+    i += valued.has(f) && v == null ? 2 : 1;
+  }
+  let inner = t.slice(i);
+  if (runner === 'parallel') { const end = inner.findIndex((w) => /^::::?\+?$/.test(w)); if (end >= 0) inner = inner.slice(0, end); }
+  const bin = path.basename(inner[0] || '');
+  const placed = (w) => {
+    let s = w;
+    if (repl) s = s.split(repl).join(ARG_MARK);
+    if (runner === 'parallel') s = s.replace(/\{[^{}\s]*\}/g, ARG_MARK);
+    // #988 (adds only): a bare `{}` under xargs with no -I is read as a placeholder too (it is GNU's -i default, and the
+    // parser now keeps the word, where before the cut words ended the command and the appended input was the target)
+    else if (!repl && s.includes('{}')) s = s.split('{}').join(ARG_MARK);
+    return s;
+  };
+  const words = inner.map(placed);
+  const marked = words.slice(1).some((w) => w.includes(ARG_MARK));
+  if (!DOCKER_BINS.has(progName(bin)) && !DOCKER_BINS.has(bin) && bin !== 'docker-compose') {
+    // MC's read of 6660c90: a wrapper or a shell between the runner and the container program (`xargs -I{} sudo docker
+    // exec {} env`, `xargs -I{} sh -c 'docker exec {} env'`): the runner's command is parsed as a command line of its own
+    // (each word quoted as it stands, the placeholder or the appended input word as $ARG) and every container program in it
+    // read the same way
+    if (!inner.length || !words.some((w) => /(^|[^A-Za-z0-9_.-])(docker|podman|nerdctl|docker-compose)([^A-Za-z0-9_-]|$)/.test(w))) return none;
+    const q = (w) => `'${String(w).replace(/'/g, `'\\''`)}'`;
+    let sub; try { sub = parseCommand([...words, ...(marked ? [] : [ARG_MARK])].map(q).join(' '), 1, {}); } catch { return none; }
+    for (const ic of sub.cmds || []) {
+      const r = containerReach(ic, input, policy, { ...ctx, triageProven: false });
+      if (r.inside || r.lifecycle) {
+        const why = (s) => s && `${s} (${runner} runs it with words from its input, which the gate does not read)`;
+        return { inside: why(r.inside), lifecycle: why(r.lifecycle) };
+      }
+    }
+    return none;
+  }
+  // without a placeholder the input's words go at the end
+  const tokens = marked ? words : [...words, ARG_MARK];
+  const r = containerReach({ ...c, bin: inner[0], tokens }, input, policy, { ...ctx, triageProven: false });
+  const why = (s) => s && `${s} (${runner} adds words from its input, which the gate does not read)`;
+  if (r.inside || r.lifecycle) return { inside: why(r.inside), lifecycle: why(r.lifecycle) };
+  // the verb itself from the input (`xargs -I{} docker {} prod-mail`, `… | xargs docker`): what runs cannot be told
+  const verb = tokens.slice(1).find((w) => !w.startsWith('-'));
+  const listsAny = listOr('@productionContainers', policy).length || (policy?.lists?.productionCompose || []).length;
+  if (verb && verb.includes(ARG_MARK) && listsAny) return { inside: why(`${bin} with its verb from ${runner}'s input`), lifecycle: null };
+  return none;
+}
+/**
+ * #981 part 2 (MC's E1): the rules file reduced to the rules that hold for EVERY session (`everySession: true`), lists
+ * and switches kept; null when there are none. An observed caller's call is read again against this policy alone, so
+ * another held command in the same call (a push, an opaque heredoc) can neither carry such a rule's hold away nor
+ * add a hold of its own.
+ */
+export function everySessionPolicy(policy) {
+  const classes = (policy?.classes || []).map((c) => ({ ...c, rules: (c.rules || []).filter((r) => r && r.everySession === true) })).filter((c) => c.rules.length);
+  return classes.length ? { ...policy, classes, keywords: [] } : null;
+}
+/** The verdict for an observed caller: a gate only when an every-session rule holds the call, else null. */
+export function everySessionHold(input, policy, ctx = {}) {
+  const p = everySessionPolicy(policy);
+  if (!p) return null;
+  const r = classify(input, p, ctx);
+  if (r.verdict === 'gate' && r.rule?.everySession === true) return r;
+  // The reduced reading can still end early (an opaque body or word elsewhere in the call returns before the rules
+  // run), so every parsed command is also put to the keyed rules one by one, in the folder it runs in.
+  if ((input?.tool || 'Bash') === 'Bash') {
+    let parsed = null;
+    try { parsed = parseCommand(String(Array.isArray(input.command) ? input.command.join(' ') : input.command ?? ''), 0, { nocaseBin: nocaseOf(ctx).nocase }); } catch { /* unparseable: the reading above stands */ }
+    const rctx = { ...ctx, vars: parsed?.vars || {}, line: ctx.line ?? String(input.command ?? '') };
+    for (const c of parsed?.cmds || []) {
+      if (!c.bin) continue;
+      const where = commandCwd(c, input.cwd, ctx);
+      const cin = { ...input, cwd: where.cwd, cwdUnknown: where.unknown, cwdUnread: !!where.unread, baseCwd: input.cwd, ...(input.folderUnread || where.unread ? { folderUnread: true } : {}) };
+      for (const cls of p.classes) for (const rule of cls.rules) {
+        const why = ruleMatch(rule, c, cin, p, rctx);
+        if (why) return gateOf(cls, rule, typeof why === 'string' ? why : `${c.bin} (${cls.label})`, p, { cmd: c });
+      }
+    }
+  }
+  // …and the inline-program reading (E2)
+  const m = mentionGate(input, p, ctx);
+  return m && m.rule?.everySession === true ? m : null;
+}
+/** A gate verdict outside classifyWith (same shape as its `gate`). */
+function gateOf(cls, rule, why, policy, extra = {}) {
+  return { verdict: 'gate', cls: cls.id, label: cls.label, rule, why,
+    requireDryRun: !!(rule?.requireDryRun ?? cls.requireDryRun ?? policy?.defaults?.requireDryRun),
+    ttlMinutes: Number(rule?.ttlMinutes ?? cls.ttlMinutes ?? policy?.defaults?.ttlMinutes ?? 120),
+    approver: cls.approver || policy?.defaults?.approver || 'owner', ...(rule?.check ? { check: rule.check } : {}), ...extra };
+}
+/**
+ * E2 as a verdict: held under the first active containerInside rule's class, or null. Since the #981 follow-up also a
+ * container program run by xargs or parallel (containerRunnerReach): inside → that class, lifecycle → the first
+ * active containerLifecycle rule's class.
+ */
+function mentionGate(input, policy, ctx = {}) {
+  if ((input?.tool || 'Bash') !== 'Bash') return null;
+  const first = (when) => {
+    for (const c of policy?.classes || []) { const x = (c.rules || []).find((r) => r && r.when === when && !r.check); if (x) return { cls: c, rule: x }; }
+    return null;
+  };
+  const inside = first('containerInside'); const life = first('containerLifecycle');
+  if (!inside && !life) return null;
+  const why = inside && containerProgramMention(input, policy, ctx);
+  if (why) return gateOf(inside.cls, inside.rule, why, policy);
+  const command = String(Array.isArray(input?.command) ? input.command.join(' ') : input?.command ?? '');
+  if (!/docker|podman|nerdctl/i.test(command) || !/xargs|parallel/.test(command)) return null;
+  let parsed; try { parsed = parseCommand(command, 0, {}); } catch { return null; }
+  for (const c of parsed.cmds || []) {
+    const r = containerRunnerReach(c, input, policy, ctx);
+    if (r.inside && inside) return gateOf(inside.cls, inside.rule, r.inside, policy, { cmd: c });
+    if (r.lifecycle && life) return gateOf(life.cls, life.rule, r.lifecycle, policy, { cmd: c });
+  }
+  return null;
+}
+/** #981: registry containers marked production that the rules file lists nowhere (pure; the card notes them). */
+export function productionDrift(registry, policy) {
+  const listed = new Set([...(policy?.lists?.productionContainers || []), ...(policy?.lists?.productionCompose || []).flatMap((s) => s?.containers || [])].map(String));
+  return (registry || []).filter((d) => d && d.production && !listed.has(String(d.name))).map((d) => d.name);
 }
 /** curl to the GitHub API with a write method or a body. */
 function curlWrite(c) {
@@ -2598,7 +3006,16 @@ export const DEFAULT_POLICY = {
     { id: 'deploy', label: 'Deploy to production, or touch a paid/outbound job',
       rules: [{ bin: 'vercel', notArgs: [['env', 'ls'], ['ls'], ['whoami'], ['logs'], ['inspect'], ['list']] },
         { bin: 'launchctl', argsAny: ['bootstrap', 'bootout', 'load', 'unload', 'enable', 'disable', 'kickstart'], labels: '@paidOrOutbound' },
-        { bin: 'shopify', argsAny: ['deploy', 'push', 'publish'] }] },
+        { bin: 'shopify', argsAny: ['deploy', 'push', 'publish'] },
+        // #981: a lifecycle verb (up, down, build, pull, stop, rm, restart …) on a listed production container or stack
+        // (#981 part 2: `everySession` = held for observed sessions too)
+        { bin: 'docker', when: 'containerLifecycle', exceptTriageRestart: true, everySession: true }, { bin: 'podman', when: 'containerLifecycle', everySession: true },
+        { bin: 'nerdctl', when: 'containerLifecycle', everySession: true }, { bin: 'docker-compose', when: 'containerLifecycle', everySession: true }] },
+    // #981: anything run INSIDE a listed production container, a copy in or out, or a read of its environment.
+    // Not standing: a program go never covers it. Held for every session, observed ones too.
+    { id: 'container-exec', label: 'Run something inside a production container, or read its environment',
+      rules: [{ bin: 'docker', when: 'containerInside', everySession: true }, { bin: 'podman', when: 'containerInside', everySession: true },
+        { bin: 'nerdctl', when: 'containerInside', everySession: true }, { bin: 'docker-compose', when: 'containerInside', everySession: true }] },
     { id: 'deploy-local', label: 'Load or unload a service on this machine', standing: true,
       rules: [{ bin: 'launchctl', argsAny: ['bootstrap', 'bootout', 'load', 'unload', 'enable', 'disable'], unlessLabels: '@paidOrOutbound' }] },
     // #435 (deferred from #346): an agent on a release install runs the one-click upgrade or a rollback
@@ -2715,6 +3132,8 @@ export const DEFAULT_POLICY = {
   ],
   lists: {
     paidOrOutbound: [], publicRemotes: [], deployOnPush: [],
+    // (#981: `productionContainers` (names) and `productionCompose` ([{ project, folder, containers }]) are named in an
+    // install's own rules file; absent here = none listed, nothing held)
     mcpRead: [],                              // MCP tools that only read, exact names or globs (mcp__server__get_*); the read pattern covers the rest
     guardedScripts: [],                       // scripts that write without any flag: gated on every run
     dryFlags: ['--dry-run', '-n', '--check', '--plan'],   // …except these runs, which change nothing
@@ -2729,7 +3148,9 @@ export const DEFAULT_POLICY = {
       '<live>/public/**', '<live>/src/gate-integrity.mjs', '<live>/scripts/gate-config-hook.sh', '<live>/scripts/gate-config-hook.mjs',
       // …and every other module the gate service and the two hook programs load (#571; a test follows their imports)
       '<live>/src/receipt-chain.mjs', '<live>/src/row-context.mjs', '<live>/src/private-file.mjs', '<live>/src/secret-text.mjs',
-      '<live>/src/profile.mjs', '<live>/src/completion-packet.mjs', '<live>/src/upgrade.mjs', '<live>/src/worktree.mjs'],
+      '<live>/src/profile.mjs', '<live>/src/completion-packet.mjs', '<live>/src/upgrade.mjs', '<live>/src/worktree.mjs',
+      // #962: what may follow a landing the owner approved (a fixed list; the runner, when it lands, acts on an approval)
+      '<live>/src/landing-chain.mjs'],
     // guardGate: identity, where the hook finds the board, the records, hook settings anywhere, shell and git start files, session maps
     guardGate: ['<live>/overlay/config/agents.json', '<live>/config/agents.json', '<live>/data/local.env', '<live>/data/tasks/**',
       '**/.claude/settings.json', '**/.claude/settings.local.json', '~/.claude.json', '~/.codex/config.toml', '**/.codex/hooks.json',

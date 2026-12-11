@@ -77,6 +77,27 @@ export function gateOutcome(g) {
   return 'pending';
 }
 
+/**
+ * #963: owner touches per landed change, the program's target number (#961). The definition is fixed so week on week
+ * compares: a touch = every gate decision the owner made inside the window, whatever the door (a gate decided carries
+ * `via` 'board': a click, the signed CLI, or his confirmation of a recorded pane answer or a typed approval; or 'pane':
+ * an answer recorded directly under paneAnswers 'direct'), approve or decline; never 'standing' (a program go decided
+ * nothing); plus a wait on the owner that ended inside the window (an approval request is such a wait). Landed = a task
+ * closed done inside the window with a PR linked and not waived as not landed. An upper bound where a gate's wait and
+ * its decision both count; a floor for work the owner does by lines typed in chat (app landings, SQL pastes), which
+ * the ledger does not hold.
+ */
+export const TOUCH_DEFINITION = 'touch = every gate decision by the owner (board click, signed CLI, a confirmed pane or typed answer, a recorded pane answer; never a program go) + every wait on the owner that ended; landed = a task closed done with a PR linked, not waived; lines the owner types in chat (app landings, SQL pastes) are not in the ledger and not counted';
+export function touchesPerLanding(tasks, w, { owner = 'owner' } = {}) {
+  const inW = (x) => inWin(ms(x), w);
+  const decisions = tasks.flatMap((t) => t.gates || []).filter((g) => g.via !== 'standing' && g.via != null && ['approve', 'decline'].includes(g.decision) && g.decided_by === owner && inW(g.decided_at)).length;
+  let waits = 0;
+  for (const t of tasks) waits += ownerWaits(t, owner, w).length;
+  const landed = tasks.filter((t) => t.status === 'done' && t.links?.pr && !t.verify_waived?.pr_landed && inW(t.closed_at)).length;
+  const touches = decisions + waits;
+  return { touches, decisions, waits, landed, perLanding: landed ? Math.round((touches / landed) * 100) / 100 : null };
+}
+
 /** All metrics for one window [from, to) (pure). `owner` = the owner's id. */
 export function windowMetrics(tasks, w, { owner = 'owner' } = {}) {
   const closed = tasks.filter((t) => t.status === 'done' && inWin(ms(t.closed_at), w));
@@ -127,9 +148,34 @@ export function windowMetrics(tasks, w, { owner = 'owner' } = {}) {
       falsePositive: fp, judged,
       decide: stats(decide), act: stats(act), total: stats(total),
     },
+    touches: touchesPerLanding(tasks, w, { owner }),
     packets: { with: closed.filter((t) => t.evidence).length, without: closed.filter((t) => !t.evidence).length },
     worktrees: wt,
+    landings: landingWindow(tasks, w),
   };
+}
+
+/**
+ * #962: board landings that carried the landing profile (released in the window), how far their follow-ups got, and
+ * the owner's rows per landing (rows decided on the board or confirmed from a pane, on the tasks of those landings,
+ * in the window). A baseline before the chain runs; null when there was no such landing.
+ */
+export function landingWindow(tasks, w) {
+  let n = 0; let done = 0; let stopped = 0; let read = 0; let rows = 0; let superseded = 0;
+  for (const t of tasks) {
+    const own = (t.gates || []).filter((g) => g.followUps?.profile === 'board-landing' && inWin(ms(g.executed_at), w));
+    if (!own.length) continue;
+    n += own.length;
+    for (const g of own) {
+      const f = g.followups || [];
+      if (f.some((x) => x.superseded)) superseded += 1;          // #962 PR 2 (MC's P6): carried by a later chain
+      else if (f.some((x) => !x.ok)) stopped += 1;
+      else if (f.some((x) => x.step === 'version' && !x.would)) done += 1;
+      else if (f.length) read += 1;
+    }
+    rows += (t.gates || []).filter((g) => (g.via === 'board' || g.via === 'pane') && inWin(ms(g.decided_at), w)).length;
+  }
+  return n ? { n, done, stopped, read, superseded, rowsPerLanding: Math.round((rows / n) * 10) / 10 } : null;
 }
 
 /** The reading for the week ending at `end` and the week before it (pure). */
@@ -177,9 +223,13 @@ export function readingText(r) {
     `  requested → decided: ${tm(g.decide)}`,
     `  decided → released: ${tm(g.act)}`,
     `  requested → released: ${tm(g.total)} (prev median ${fmtDur(pg.total.median)})`,
+    `Owner touches per landed change: ${c.touches.perLanding ?? '—'} (${c.touches.touches} touches = ${c.touches.decisions} decisions + ${c.touches.waits} waits ended, / ${c.touches.landed} landed;`
+      + ` prev ${p.touches.perLanding ?? '—'}) — ${TOUCH_DEFINITION}`,
     `Completion packets: ${c.packets.with} of ${c.closed} closes (prev ${p.packets.with} of ${p.closed})`,
     `Worktrees: created ${c.worktrees.created}, removed ${c.worktrees.removed}, cleanup refused ${c.worktrees.refused}, left at close ${c.worktrees.left}`
       + ` (prev created ${p.worktrees.created}, removed ${p.worktrees.removed})`,
+    ...(c.landings ? [`Board landings with the landing profile: ${c.landings.n} — chain done ${c.landings.done}, stopped ${c.landings.stopped}, read only ${c.landings.read}${c.landings.superseded ? `, superseded ${c.landings.superseded}` : ''}`
+      + ` · owner rows per landing ${c.landings.rowsPerLanding}${p.landings ? ` (prev ${p.landings.rowsPerLanding})` : ''}`] : []),
     `Status history (since 1.2) on ${c.withHistory} of ${c.closed} closed tasks: reopens and owner waits count only those.`,
   ];
   const text = lines.join('\n');
@@ -223,9 +273,13 @@ export function readingCard(state, cfg) {
 const TASK_TITLE = 'Weekly operating reading (closes, reopens, owner waits, gates)';
 
 let busy = false;
-/** Poll hook. `ledger` = createLedger(); `afterCreate(task)` wakes the reading task's owner. */
+/**
+ * Poll hook. `ledger` = createLedger(); `afterCreate(task)` wakes the reading task's owner. `extra({ from, to })` =
+ * more lines for the posted comment from a lane this install may not have (#743: the improvement loop's spend); a
+ * failure there drops only those lines.
+ */
 export async function maybeOperatingReading({ cfg, ledger, owner = 'owner', now = new Date(), file = STATE_FILE,
-  record = async () => {}, afterCreate = async () => {} } = {}) {
+  record = async () => {}, afterCreate = async () => {}, extra = null } = {}) {
   if (busy || modeOf(cfg) === 'off') return;
   const state = readStateSync(file);
   if (!due({ now, cfg, state })) return;
@@ -245,7 +299,9 @@ export async function maybeOperatingReading({ cfg, ledger, owner = 'owner', now 
           id = t.id;
           if (!t.existing) await afterCreate(t);
         }
-        await ledger.update(id, { op: 'comment', actor: 'board', text: readingText(r) }, { now: now.getTime() });
+        let more = [];
+        try { more = extra ? (await extra({ from: r.cur.from, to: r.cur.to })) || [] : []; } catch { more = []; }
+        await ledger.update(id, { op: 'comment', actor: 'board', text: [readingText(r), ...more].join('\n') }, { now: now.getTime() });
         next.task = id;
       }
       Object.assign(next, { lastRun: now.getTime(), line, end });

@@ -857,7 +857,8 @@ test('the server wires it in: the door stands before the token check, names are 
   // every door line says what kind of caller the board saw, and why
   assert.match(src, /const from = `\$\{path\.basename\(ev\?\.exe \|\| '\?'\)\} pid \$\{ev\?\.pid \?\? '\?'\} \[\$\{ev\?\.kind \?\? 'none'\}: /);
   // …and checked (mode 'on') at the same five places, before the request is answered
-  assert.equal((src.match(/await nameCheck\(req, /g) || []).length, 6);
+  // (#964: a seventh, the duty route: Mission Control's duties are set under a declared name)
+  assert.equal((src.match(/await nameCheck\(req, /g) || []).length, 7);
   assert.match(src, /async function nameCheck\(req, name, what[^\n]*\n\s*if \(CALLER\.mode !== 'on'\) return \{ proven: true, why: '' \};/);
   assert.match(src, /gates\.check\(await readBody\(req\), \{ evidence: CALLER\.mode === 'off' \? null : \(\) => evidenceOf\(req\), names: CALLER\.mode === 'on' \}\)/);
   // the suites are run by agents: a demo board looks at its callers only when a test asks it to

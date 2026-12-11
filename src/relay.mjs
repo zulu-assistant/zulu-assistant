@@ -45,12 +45,15 @@ export function relayConfig(cfg, secrets = {}) {
 const cut = (s, n) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 
 /** What waits on the owner in these live tasks → [{ key, kind, task, gate?, label, agent, title, since }] (pure). */
+/** Pick 3 (12-06): how long the first phone ring of a likely-not-needed gate row waits for a withdrawal. */
+export const AVOIDABLE_RING_DELAY_MS = 2 * 60e3;
 export function waitingItems(tasks) {
   const out = [];
   for (const t of tasks || []) {
     for (const g of t.gates || []) {
       if (g.status !== 'pending') continue;
-      out.push({ key: `t${t.id}${g.id}`, kind: 'gate', task: t.id, gate: g.id, label: g.label || g.cls || 'gated action', agent: g.agent || t.owner || '', title: t.title || '', since: Date.parse(g.requested_at) || null });
+      out.push({ key: `t${t.id}${g.id}`, kind: 'gate', task: t.id, gate: g.id, label: g.label || g.cls || 'gated action', agent: g.agent || t.owner || '', title: t.title || '', since: Date.parse(g.requested_at) || null,
+        ...(g.avoidable ? { avoidable: g.avoidable } : {}) });
     }
     if (t.status === 'needs_approval' && t.approval && !t.approval.decision) {
       const kind = t.approval.kind === 'plan' ? 'plan' : 'approval';
@@ -106,6 +109,10 @@ export function planRings(items, state, cfg, now, { snoozed = new Set() } = {}) 
   for (const item of items) {
     const s = sent[item.key];
     let ring = 0; let rel = 0; let wake = false;
+    // pick 3 (12-06, #904 C): a row marked likely not needed rings the PHONE only once it has waited
+    // AVOIDABLE_RING_DELAY_MS since its filing; a row the agent withdraws in that time is no longer pending
+    // and never rings. The desk notice is not the relay's and still fires at once. Every other kind as before.
+    if ((!s || s.n === 0) && item.avoidable && item.since && now - item.since < AVOIDABLE_RING_DELAY_MS) continue;
     if (!s || s.n === 0) { ring = 1; rel = 1; }
     else if (snoozed.has(attentionId(item))) { if (!s.snoozed) asleep.push(item.key); continue; }
     else if (s.snoozed) { wake = true; rel = 1; ring = (s.total || s.n) + 1; }

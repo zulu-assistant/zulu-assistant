@@ -46,6 +46,11 @@ const ruleText = (r) => {
   if (r.when === 'paneCommand') bits.push('with a command to run');
   if (r.exceptMissionControl) bits.push('(not Mission Control)');
   if (r.when === 'uiScript') bits.push('that scripts the interface (System Events) or runs script in a browser page');
+  // #981 (Mission Control's words): the two container conditions and the triage exception
+  if (r.when === 'containerLifecycle') bits.push('that stops, removes, rebuilds or brings up a listed production container or stack');
+  if (r.when === 'containerInside') bits.push('that runs something inside, copies to or from, or reads the environment of a listed production container or stack');
+  if (r.exceptTriageRestart) bits.push('(not the one plain restart by the proven triage job)');
+  if (r.everySession === true) bits.push('(every session, observed ones too)');
   if (r.check) bits.push(`· *check \`${r.check}\`*`);
   return bits.join(' ');
 };
@@ -63,7 +68,11 @@ export function renderPolicy(p) {
     lines.push('', `Checks (off | observe | enforce; a rule marked with a check applies only when that check is \`enforce\`, and \`observe\` only logs what it would hold): ${Object.entries(p.checks).map(([k, v]) => `\`${k}\` ${v}`).join(', ')}`);
   }
   const lists = Object.entries(p.lists || {}).filter(([, v]) => v.length);
-  if (lists.length) { lines.push('', 'Lists:'); for (const [k, v] of lists) lines.push(`- @${k}: ${v.map((x) => `\`${x}\``).join(', ')}`); }
+  // a list entry may be an object (#981 `productionCompose`: { project, folder, containers }); never "[object Object]"
+  const entry = (x) => (x && typeof x === 'object'
+    ? (x.project ? `\`${x.project}\`${x.folder ? ` in \`${x.folder}\`` : ''}${x.containers?.length ? ` (${x.containers.map((n) => `\`${n}\``).join(', ')})` : ''}` : `\`${JSON.stringify(x)}\``)
+    : `\`${x}\``);
+  if (lists.length) { lines.push('', 'Lists:'); for (const [k, v] of lists) lines.push(`- @${k}: ${v.map(entry).join(', ')}`); }
   // #598: a script's own dry flags (its flagless run is not a dry run)
   if (Array.isArray(p.dryForms) && p.dryForms.length) {
     lines.push('', 'Dry forms (the dry run a write form asks for adds these flags):');

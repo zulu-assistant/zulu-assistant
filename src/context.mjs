@@ -18,6 +18,9 @@
 // Gemini CLI (#812): `~/.gemini/tmp/<dir>/chats/session-*.jsonl`, one JSON line per event; a `type:"gemini"` line
 //   carries `tokens { input, cached, output, thoughts, tool, total }` and `model`. ctx = tokens.input (the prompt
 //   sent, cached part included). A `$patch` line may remove earlier messages (`removeIds`): those never count.
+//   A compression (`/compress`, or the CLI's own at half its limit) writes ONLY such a `$patch`, removing every earlier
+//   message, and no token line until the next turn (#857 probe, 0.71.1). So when every `gemini` turn in the tail is
+//   removed and none came after, the reading is `compacted` (size 0, `estimated`), never a blank gauge.
 //   `<dir>/.project_root` holds the folder, so a session is matched by the agent's folder (there is no cmux hook
 //   map for Gemini); a session last written before the agent's `added_at` is not its own. The window comes ONLY from models.json `contextWindows` (a key the model id starts with,
 //   never `default`): an unknown model shows no gauge. Two Gemini agents in one folder, or two session files there
@@ -26,6 +29,7 @@ import { open, stat, readFile, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { CONTEXT, resolve as resolveConfig } from './config.mjs';
+import { codexModeOf, modeWarning, modeText } from './parked-panes.mjs';
 
 const CLAUDE_MAP = path.join(os.homedir(), '.cmuxterm', 'claude-hook-sessions.json');
 const CODEX_MAP = path.join(os.homedir(), '.cmuxterm', 'codex-hook-sessions.json');
@@ -101,21 +105,71 @@ export function parseCodexTail(text) {
   return null;
 }
 
+/** #989: the token reading and the newest turn_context's mode from one Codex tail. */
+export function parseCodexWithMode(text) {
+  const r = parseCodexTail(text);
+  const mode = withWords(codexModeOf(text));
+  return r ? { ...r, mode } : mode ? { tokens: null, mode } : null;
+}
+const withWords = (m) => (m ? { ...m, warn: modeWarning(m), text: modeText(m) } : null);   // the page shows these words and the amber
+
+// #989 follow-up (MC's yes, 12-06): a session in one long turn has its newest turn_context further back than the tail
+// (seen: 435 KB back in an 830 MB rollout; 551 KB back, the only one, in another). The last mode found is kept per
+// file while the file only grows, and on a first miss the file is read backwards for it, ONCE, in LOOKBACK_STEP
+// steps up to LOOKBACK_MAX. A miss there is kept too, so a busy pane costs no read per poll.
+export const LOOKBACK_STEP = 1024 * 1024;
+export const LOOKBACK_MAX = 16 * 1024 * 1024;
+const modeKept = new Map();        // file → { mode|null, size }
+/** The newest turn_context before the last `skip` bytes of a file, looking back at most `max` bytes. */
+export async function lookBackMode(file, { skip = 0, max = LOOKBACK_MAX, step = LOOKBACK_STEP } = {}) {
+  const st = await stat(file);
+  const fh = await open(file, 'r');
+  try {
+    let end = Math.max(0, st.size - skip);
+    const floor = Math.max(0, st.size - max);
+    const overlap = 64 * 1024;            // a turn_context line cut by a step boundary is read whole by the next step
+    while (end > floor) {
+      const start = Math.max(floor, end - step);
+      const len = Math.min(end + overlap, st.size) - start;
+      const buf = Buffer.alloc(len);
+      await fh.read(buf, 0, len, start);
+      readStats.reads++; readStats.bytes += len;
+      const m = codexModeOf(buf.toString('utf8'));
+      if (m) return m;
+      end = start;
+    }
+    return null;
+  } finally { await fh.close(); }
+}
+/** The mode for a Codex file: the tail's when it has one, else the one kept for the file, else one bounded look back. */
+export async function codexModeFor(file, tailMode, { tailBytes = CONTEXT.tailBytes, look = lookBackMode } = {}) {
+  let size = 0; try { size = (await stat(file)).size; } catch { return tailMode || null; }
+  if (tailMode) { modeKept.set(file, { mode: tailMode, size }); return tailMode; }
+  const kept = modeKept.get(file);
+  if (kept && size >= kept.size) return kept.mode;             // the file only grew: the last mode found still holds
+  const m = withWords(await look(file, { skip: Math.min(size, tailBytes || 0) }).catch(() => null));
+  modeKept.set(file, { mode: m, size });
+  return m;
+}
+export const forgetModes = () => modeKept.clear();          // tests
+
 /** Last counted Gemini turn in a session tail: { tokens, model, at } or null. */
 export function parseGeminiTail(text) {
   const lines = String(text).split('\n');
   const removed = new Set();
+  let newestRemoved = null;                                  // the newest counted turn a $patch took out
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i];
     if (!l.includes('"removeIds"') && !(l.includes('"gemini"') && l.includes('"tokens"'))) continue;
     let j; try { j = JSON.parse(l); } catch { continue; }      // a tail's first line is usually partial
     for (const id of j.$patch?.removeIds || []) removed.add(id);
-    if (j.type !== 'gemini' || removed.has(j.id)) continue;
-    const tokens = j.tokens?.input;
-    if (!(tokens > 0)) continue;
-    return { tokens, model: typeof j.model === 'string' ? j.model : null, at: j.timestamp ? Date.parse(j.timestamp) : null };
+    if (j.type !== 'gemini' || !(j.tokens?.input > 0)) continue;
+    const model = typeof j.model === 'string' ? j.model : null;
+    if (removed.has(j.id)) { newestRemoved ||= { model }; continue; }
+    // a turn still counted: a compression would have removed it, so this is the reading (a rewind removes only later turns)
+    return { tokens: j.tokens.input, model, at: j.timestamp ? Date.parse(j.timestamp) : null };
   }
-  return null;
+  return newestRemoved ? { tokens: 0, model: newestRemoved.model, at: null, estimated: true, compacted: true } : null;
 }
 
 /** A Gemini model's window from the config map only: the longest key the id starts with; no default, no guess. */
@@ -139,10 +193,11 @@ export function band(pct, { amberPct = CONTEXT.warnPct ?? CONTEXT.amberPct, redP
   return pct >= redPct ? 'red' : pct >= amberPct ? 'amber' : 'ok';
 }
 
-export function gauge({ tokens, window, model = null, source, at = null, estimated = false }) {
+export function gauge({ tokens, window, model = null, source, at = null, estimated = false, compacted = false }) {
   const pct = Math.min(100, Math.round((tokens / window) * 100));
   const g = { ctxTokens: tokens, window, pct, band: band(pct), model, source, at };
   if (estimated) g.estimated = true;                                // post-compaction estimate (no turn yet)
+  if (compacted) g.compacted = true;                                // a compaction is the newest thing in the transcript
   return g;
 }
 
@@ -273,14 +328,16 @@ export async function collectContext(entries, { geminiTmp = GEMINI_TMP, models: 
         const tp = sid && claudeMap.sessions?.[sid]?.transcriptPath;
         if (!tp) return;
         const r = await measure(tp, parseClaudeTail);
-        if (r) out.set(a.workspaceId, gauge({ tokens: r.tokens, window: windowFor(r.model, windows), model: r.model, source: 'claude', at: r.at, estimated: !!r.estimated }));
+        if (r) out.set(a.workspaceId, gauge({ tokens: r.tokens, window: windowFor(r.model, windows), model: r.model, source: 'claude', at: r.at, estimated: !!r.estimated, compacted: !!r.compacted }));
       } else if (a.vendor === 'codex') {
         let tp = codexTranscriptFor(a.workspaceId, codexMap);
         const cwd = a.cwd ? a.cwd.replace(/^~/, os.homedir()) : null;
         if (!tp && cwd && codexCwds.get(a.cwd) === 1) tp = await codexByCwd(cwd);
         if (!tp) return;
-        const r = await measure(tp, parseCodexTail);
-        if (r) out.set(a.workspaceId, gauge({ tokens: r.tokens, window: r.window, source: 'codex', at: r.at }));
+        // #989: the same tail gives the session's approval mode and reviewer (one parse, one cache entry per file)
+        const r = await measure(tp, parseCodexWithMode);
+        const mode = await codexModeFor(tp, r?.mode || null).catch(() => r?.mode || null);
+        if (r?.tokens != null) out.set(a.workspaceId, { ...gauge({ tokens: r.tokens, window: r.window, source: 'codex', at: r.at }), ...(mode ? { codexMode: mode } : {}) });
       } else if (a.vendor === 'gemini') {
         const f = home(a.cwd || a.repo);
         if (!f || geminiFolders.get(f) !== 1) return;              // two Gemini agents in one folder: no gauge
@@ -289,7 +346,7 @@ export async function collectContext(entries, { geminiTmp = GEMINI_TMP, models: 
         if (!tp) return;
         const r = await measure(tp, parseGeminiTail);
         const w = r && geminiWindowFor(r.model, windows);
-        if (w) out.set(a.workspaceId, gauge({ tokens: r.tokens, window: w, model: r.model, source: 'gemini', at: r.at }));
+        if (w) out.set(a.workspaceId, gauge({ tokens: r.tokens, window: w, model: r.model, source: 'gemini', at: r.at, estimated: !!r.estimated, compacted: !!r.compacted }));
       }
     } catch { /* transcript rotated/missing — no gauge this poll */ }
   }));

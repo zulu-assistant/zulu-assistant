@@ -37,8 +37,25 @@ if (tvMode) document.body.classList.add('tv');
 const dockMode = new URLSearchParams(location.search).has('dock');
 if (dockMode) { document.body.classList.add('dock'); BoardDecide.dockLayout(document); }   // #450
 // ?decide=1 — the daily decision page (#788): only the list of what waits on the owner, by cost
-const decidePageMode = new URLSearchParams(location.search).has('decide');
+// ?brief=1 — the daily brief (#963): the brief's sections (GET /api/brief) above the same decision list
+const briefPageMode = new URLSearchParams(location.search).has('brief');
+const decidePageMode = new URLSearchParams(location.search).has('decide') || briefPageMode;
+// ?decide=1&stale=1 (#906): the same page with only the asks older than the board's threshold, oldest first
+const staleListMode = decidePageMode && new URLSearchParams(location.search).has('stale');
 if (decidePageMode) document.body.classList.add('decide');
+// the brief is read, never pushed: on load and once a minute (a read; the page sends nothing)
+let lastBrief = null;
+async function loadBrief() {
+  const b = await fetch('/api/brief', { cache: 'no-store' }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  lastBrief = b;
+  const el = document.getElementById('brief-page');
+  if (!el) return;
+  el.classList.toggle('hidden', !b);
+  const r = BoardBrief.renderBrief(b, { esc });
+  document.getElementById('brief-header').textContent = r.header;
+  document.getElementById('brief-list').innerHTML = r.html;
+}
+if (briefPageMode) { loadBrief(); setInterval(loadBrief, 60e3); }
 
 function chip(status) {
   const s = STATUS[status] || STATUS.ok;
@@ -293,6 +310,7 @@ function render(data) {
       ${owns ? `<span class="agent-owns">${esc(owns)}</span>` : ''}
       ${s.note ? `<span class="agent-note">${esc(s.note)}</span>` : ''}
       ${ctxMeter(s.ctx)}
+      ${codexModeChip(s.ctx && s.ctx.codexMode)}
       ${conversationLink(s)}
     </div>`;
   }).join('');
@@ -338,6 +356,14 @@ function render(data) {
       e.stopPropagation();
       fireAction(el.dataset.act, el.dataset.label, el);
     }));
+}
+
+/* ---------- Codex approval mode (#989, src/parked-panes.mjs via the gauge) ---------- */
+// glyph + words, never color alone: ◇ the mode as read · △ amber when the reviewer is not the owner or full access
+function codexModeChip(m) {
+  if (!m || !m.text) return '';
+  const tip = `Codex session mode (newest turn): ${m.text}${m.warn ? ` — ${m.warn}` : ''}`;
+  return `<span class="codex-mode${m.warn ? ' codex-mode-warn' : ''}" title="${esc(tip)}"><span aria-hidden="true">${m.warn ? '△' : '◇'}</span>${esc(m.text)}</span>`;
 }
 
 /* ---------- context meter (src/context.mjs gauge) ---------- */
@@ -404,6 +430,7 @@ function taskRow(t, opts = {}) {
     ${policy}
     ${t.last ? `<div class="task-last">${esc(t.last)}</div>` : ''}
     ${evidenceRow(t.evidence)}
+    ${BoardDecide.recommendationHtml(t.rec, esc)}
     ${btns}${go}${unv}${gates}
   </div>`;
 }
@@ -594,8 +621,9 @@ function renderDecidePage(w) {
   if (!decidePageMode || !view) return;
   const tasks = new Map([...(w?.needsApproval || []), ...(w?.blocked || [])].map((t) => [t.id, t]));
   const r = BoardDecidePage.renderPage(view, tasks, {
-    esc, taskRow, openQuestions: dpQuestions, fullText: dpFull, results: wsResults, phone: phoneWidth(),
+    esc, taskRow, openQuestions: dpQuestions, fullText: dpFull, results: wsResults, phone: phoneWidth(), stale: staleListMode,
     workspaceHtml: (ws, agent, o) => BoardDecide.workspaceHtml(ws, agent, o),
+    recommendationHtml: (rec, e) => BoardDecide.recommendationHtml(rec, e),
   });
   $('decide-header').textContent = r.header;
   $('decide-list').innerHTML = r.html;

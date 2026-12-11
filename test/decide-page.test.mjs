@@ -232,3 +232,14 @@ test('#788 switch: on only when the mode says on', () => {
   assert.equal(decideMode({ mode: 'observe' }), 'off');
   assert.equal(decideMode(undefined), 'off');
 });
+
+test('#983 narrow width: the header keeps its floated count inside it, and the row reads cost line, owner line, then the title', () => {
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  // the count is a right float; a float that wraps below the h2 squeezed the first row's flex head to width 0
+  assert.match(css, /\.decide-page h2, \.brief-page h2 \{ display: flow-root; \}/);
+  const narrow = css.slice(css.indexOf('.dp-body { margin-left: 0; }'));
+  assert.match(narrow, /\.decide-page h2 \.feed-src, \.brief-page h2 \.feed-src \{ float: none;/);
+  assert.match(narrow, /\.dp-head > \.dp-cost, \.dp-head > \.dp-age, \.dp-head > \.task-id \{ order: 0; \}/);
+  assert.match(narrow, /\.dp-head > \.chip \{ order: 1; \}/);
+  assert.match(narrow, /\.dp-head > \.dp-title \{ order: 3; \}/);
+});

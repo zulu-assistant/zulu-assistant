@@ -41,6 +41,15 @@ export function addGate(t, g, iso) {
     // #786 C: a row on the same task with nearly the same text (a note for the owner and the agent; decides nothing)
     ...(g.nearCopy && /^g\d+$/.test(String(g.nearCopy.of || '')) && ['pending', 'approved', 'executed'].includes(g.nearCopy.status)
       ? { nearCopy: { of: String(g.nearCopy.of), status: g.nearCopy.status, at: g.nearCopy.at ? String(g.nearCopy.at).slice(0, 30) : null, ...(g.nearCopy.ran === true ? { ran: true } : {}) } } : {}),
+    // #904: the agent was told it can redo this another way and withdraw the row (one of two fixed words; a note only)
+    ...(['program', 'message'].includes(g.avoidable) ? { avoidable: g.avoidable } : {}),
+    // #962: the fixed follow-up profile the board gave this merge row at filing (src/landing-chain.mjs), and the mode
+    // it was filed under. Written only by the gate service; the row says what it covers.
+    // digestV 2 (#962, the digest PR): the receipt chain's digest of this gate covers the profile and its mode, from
+    // the first line on (src/receipt-chain.mjs gateDigest). Set here, with the profile, and nowhere else.
+    ...(g.followUps?.profile === 'board-landing' && ['observe', 'on'].includes(g.followUps.mode) ? { followUps: { profile: 'board-landing', mode: g.followUps.mode }, digestV: 2 } : {}),
+    // #993: the app profile on a push row (its binding: repo, branch, read head, read base); observe only in this build
+    ...(appFollowUps(g.followUps) ? { followUps: appFollowUps(g.followUps), digestV: 2 } : {}),
     // row context (src/row-context.mjs): chip ids from a fixed table, and the agent's own description of the call
     context: cleanContext(g.context), agentReason: g.agentReason ? String(g.agentReason).slice(0, MAX_WORDS) : null,
     status, decision: null, decided_by: null, decided_at: null, via: null, reason: null, recorded_by: null,
@@ -68,6 +77,8 @@ export function findGate(t, id) {
 export const pendingGates = (t) => (t.gates || []).filter((g) => g.status === 'pending')
   .map((g) => ({ id: g.id, cls: g.cls, label: g.label, why: g.why, command: g.command, commandRedacted: g.commandRedacted, bin: g.bin, cwd: g.cwd, ...(g.folderUnread ? { folderUnread: true, ...(g.repoNamed ? { repoNamed: true } : {}) } : {}), ...(g.folderUnsure ? { folderUnsure: g.folderUnsure } : {}), agent: g.agent, tool: g.tool, requested_at: g.requested_at, dryRun: g.dryRun, previously: g.previously || null,
     context: g.context || [], agentReason: g.agentReason || null, ref: g.ref || null, ...(g.nearCopy ? { nearCopy: g.nearCopy } : {}),
+    ...(g.avoidable ? { avoidable: g.avoidable } : {}),
+    ...(g.followUps ? { followUps: g.followUps } : {}),
     ...(openProposal(g) ? { proposal: openProposal(g) } : {}) }));
 
 // ── pane answers (SETTINGS.paneAnswers 'confirm') ───────────────────────────
@@ -206,7 +217,21 @@ export function settleAfterGates(t, ownerId) {
  * `executed` is the stored 1.0 name; it means "released to run once": the board let the call
  * through and the agent reports the outcome. `at` + `note` come from the startup reconcile (#369).
  */
-export function gateEvent(t, { gate, event, at, note, toolUse }, iso) {
+/** #962: the follow-up steps of a landing, in order (the same list as LANDING_FOLLOW_UPS in src/landing-chain.mjs; a test pins it). */
+export const LANDING_STEPS = Object.freeze(['merged', 'ci', 'pull', 'restart', 'version']);
+/** #993: the app chain's steps (the same list as APP_FOLLOW_UPS in src/landing-chain.mjs; a test pins it). */
+export const APP_STEPS = Object.freeze(['pushed', 'checks', 'merged', 'deploy']);
+// 'acc-change' is the app profile's id: a name only, kept as first written (it is in recorded digests and receipt lines).
+const STEPS_OF = { 'board-landing': LANDING_STEPS, 'acc-change': APP_STEPS };
+/** #993: the app profile's exact shape (written only by the gate service at filing), or null. Observe only in this build. */
+const HEX40 = /^[0-9a-f]{40}$/;
+export function appFollowUps(f) {
+  if (!f || f.profile !== 'acc-change' || f.mode !== 'observe') return null;
+  const repo = String(f.repo || ''); const branch = String(f.branch || ''); const head = String(f.head || ''); const base = String(f.base || '');
+  if (!/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(repo) || !/^[A-Za-z0-9._/-]{1,200}$/.test(branch) || !HEX40.test(head) || !HEX40.test(base)) return null;
+  return { profile: 'acc-change', mode: 'observe', repo, branch, head, base };
+}
+export function gateEvent(t, { gate, event, at, note, toolUse, followup }, iso) {
   const g = findGate(t, gate);
   if (at != null && (typeof at !== 'string' || Number.isNaN(Date.parse(at)))) throw new GateError(400, 'gate event "at" must be an ISO time');
   if (event === 'executed') {
@@ -221,6 +246,27 @@ export function gateEvent(t, { gate, event, at, note, toolUse }, iso) {
   else if (event === 'ran') {
     if (g.status !== 'executed' || g.ran_at) throw new GateError(409, `gate ${g.id} is ${g.status}${g.ran_at ? ', its run already recorded' : ''}`);
     g.ran_at = at || iso; if (g.not_seen_at) g.ran_late = true;
+    return g;
+  } else if (event === 'followup') {
+    // #962: one step of the landing chain on a released merge row with a profile (a receipt; the status stays)
+    if (g.status !== 'executed' || !g.followUps) throw new GateError(409, `gate ${g.id} ${g.followUps ? `is ${g.status}` : 'has no follow-up profile'}`);
+    const f = followup || {};
+    const done = g.followups || [];
+    const step = (STEPS_OF[g.followUps.profile] || [])[done.length];
+    if (!step || f.step !== step) throw new GateError(409, `gate ${g.id}: the next follow-up step is ${step || 'none'}, not ${f.step}`);
+    if (done.some((x) => !x.ok)) throw new GateError(409, `gate ${g.id}: the follow-ups stopped at ${done.find((x) => !x.ok).step}`);
+    if (done.some((x) => x.superseded)) throw new GateError(409, `gate ${g.id}: its chain was superseded by ${done.find((x) => x.superseded).superseded}`);
+    // a reading never stands in for a step, and a step never runs on a row that only promised readings (MC's read of PR 1)
+    if (g.followUps.mode === 'observe' && f.would !== true) throw new GateError(409, `gate ${g.id} was filed under observe: only readings (would) are taken`);
+    if (g.followUps.mode === 'on' && f.would === true) throw new GateError(409, `gate ${g.id} was filed under on: its follow-ups are steps, not readings`);
+    g.followups = [...done, { step, ok: f.ok === true, would: f.would === true, at: at || iso, detail: String(f.detail || '').slice(0, 200),
+      ...(typeof f.sha === 'string' && /^[0-9a-f]{40}$/i.test(f.sha) ? { sha: f.sha.toLowerCase() } : {}),
+      // #962 PR 2 (MC's A6): a step that ends the chain because a later chain's landing sits on top of it
+      ...(f.ok === true && typeof f.superseded === 'string' && /^g\d{1,4}$/.test(f.superseded) && Number(f.supersededTask) > 0
+        ? { superseded: f.superseded, supersededTask: Number(f.supersededTask) } : {}) }];
+    // MC's P6: a superseded step reads as superseded in the receipt and the audit, never as a step that happened
+    const last = g.followups.at(-1);
+    g.followup_step = `${f.would === true ? 'would ' : ''}${step}:${last.superseded ? 'superseded' : f.ok === true ? 'ok' : 'stop'}`;
     return g;
   } else if (event === 'not_seen') {
     if (g.status !== 'executed' || g.ran_at || g.not_seen_at) throw new GateError(409, `gate ${g.id}: ${g.ran_at ? 'its run is recorded' : g.not_seen_at ? 'already marked' : `it is ${g.status}`}`);
@@ -277,6 +323,7 @@ export function auditRows(t) {
     // #627 (Codex): whether the released call was seen to run
     if (g.not_seen_at) rows.push({ at: g.not_seen_at, gate: g.id, event: 'no run seen', cls: g.cls, command: g.command, cwd: g.cwd, actor: 'gate', via: `no result from the call within ${RUN_SEEN_MINUTES} min of the release` });
     if (g.ran_at) rows.push({ at: g.ran_at, gate: g.id, event: g.ran_late ? 'ran (seen late)' : 'ran', cls: g.cls, command: g.command, cwd: g.cwd, actor: g.agent, via: 'the call\'s own result (PostToolUse)' });
+    for (const f of g.followups || []) rows.push({ at: f.at, gate: g.id, event: `landing ${f.would ? 'reading' : 'step'} ${f.step}: ${f.ok ? 'ok' : 'stopped'}`, cls: g.cls, command: g.command, cwd: g.cwd, actor: 'board', via: f.detail || '' });
     if (g.status === 'disputed') rows.push({ at: g.disputed_at, gate: g.id, event: 'DISPUTED: a grant with no approval in the receipt chain (not run)', cls: g.cls, command: g.command, cwd: g.cwd, actor: 'gate', via: '' });
     if (g.status === 'withdrawn') rows.push({ at: g.withdrawn_at, gate: g.id, event: 'withdrawn by the agent (not a decision)', cls: g.cls, command: g.command, cwd: g.cwd, actor: g.withdrawn_by, via: g.withdraw_reason || '' });
     if (g.status === 'expired') rows.push({ at: g.expires_at, gate: g.id, event: 'expired', cls: g.cls, command: g.command, cwd: g.cwd, actor: 'gate', via: g.note || '' });

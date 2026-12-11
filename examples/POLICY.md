@@ -48,6 +48,15 @@ Mode: **enforce**. A gated call does not run: it waits on the owner on the ledge
   - `vercel` (not `env ls`, `ls`, `whoami`, `logs`, `inspect`, `list`)
   - `launchctl` with `bootstrap` / `bootout` / `load` / `unload` / `enable` / `disable` / `kickstart` of a label in @paidOrOutbound
   - `shopify` with `deploy` / `push` / `publish`
+  - `docker` that stops, removes, rebuilds or brings up a listed production container or stack (not the one plain restart by the proven triage job) (every session, observed ones too)
+  - `podman` that stops, removes, rebuilds or brings up a listed production container or stack (every session, observed ones too)
+  - `nerdctl` that stops, removes, rebuilds or brings up a listed production container or stack (every session, observed ones too)
+  - `docker-compose` that stops, removes, rebuilds or brings up a listed production container or stack (every session, observed ones too)
+- **container-exec** — Run something inside a production container, or read its environment
+  - `docker` that runs something inside, copies to or from, or reads the environment of a listed production container or stack (every session, observed ones too)
+  - `podman` that runs something inside, copies to or from, or reads the environment of a listed production container or stack (every session, observed ones too)
+  - `nerdctl` that runs something inside, copies to or from, or reads the environment of a listed production container or stack (every session, observed ones too)
+  - `docker-compose` that runs something inside, copies to or from, or reads the environment of a listed production container or stack (every session, observed ones too)
 - **deploy-local** — Load or unload a service on this machine · *standing: a program go on the task approves it (receipt kept)*
   - `launchctl` with `bootstrap` / `bootout` / `load` / `unload` / `enable` / `disable` of a label not in @paidOrOutbound
 - **engine-start** — Start an agent session the gate may not see
@@ -170,7 +179,7 @@ Lists:
 - @dryFlags: `--dry-run`, `-n`, `--check`, `--plan`
 - @guardSecrets: `<repo>/data/guardrails/**`, `<repo>/data/mesh-decision-token`
 - @guardConfig: `<repo>/overlay/policy.json`, `<repo>/policy.json`, `<repo>/examples/policy.json`, `~/.claude/settings.json`, `~/.codex/hooks.json`
-- @gateCode: `<live>/scripts/gate-hook.sh`, `<live>/scripts/gate-hook.mjs`, `<live>/scripts/gate-triggers.default`, `<live>/scripts/guardrails-install.sh`, `<live>/scripts/merge-hooks.mjs`, `<live>/scripts/env.sh`, `<live>/src/gates.mjs`, `<live>/src/gate-service.mjs`, `<live>/src/gate-ledger.mjs`, `<live>/src/request-guard.mjs`, `<live>/src/guard.mjs`, `<live>/src/caller.mjs`, `<live>/src/tasks.mjs`, `<live>/src/config.mjs`, `<live>/server.mjs`, `<live>/public/**`, `<live>/src/gate-integrity.mjs`, `<live>/scripts/gate-config-hook.sh`, `<live>/scripts/gate-config-hook.mjs`, `<live>/src/receipt-chain.mjs`, `<live>/src/row-context.mjs`, `<live>/src/private-file.mjs`, `<live>/src/secret-text.mjs`, `<live>/src/profile.mjs`, `<live>/src/completion-packet.mjs`, `<live>/src/upgrade.mjs`, `<live>/src/worktree.mjs`
+- @gateCode: `<live>/scripts/gate-hook.sh`, `<live>/scripts/gate-hook.mjs`, `<live>/scripts/gate-triggers.default`, `<live>/scripts/guardrails-install.sh`, `<live>/scripts/merge-hooks.mjs`, `<live>/scripts/env.sh`, `<live>/src/gates.mjs`, `<live>/src/gate-service.mjs`, `<live>/src/gate-ledger.mjs`, `<live>/src/request-guard.mjs`, `<live>/src/guard.mjs`, `<live>/src/caller.mjs`, `<live>/src/tasks.mjs`, `<live>/src/config.mjs`, `<live>/server.mjs`, `<live>/public/**`, `<live>/src/gate-integrity.mjs`, `<live>/scripts/gate-config-hook.sh`, `<live>/scripts/gate-config-hook.mjs`, `<live>/src/receipt-chain.mjs`, `<live>/src/row-context.mjs`, `<live>/src/private-file.mjs`, `<live>/src/secret-text.mjs`, `<live>/src/profile.mjs`, `<live>/src/completion-packet.mjs`, `<live>/src/upgrade.mjs`, `<live>/src/worktree.mjs`, `<live>/src/landing-chain.mjs`
 - @guardGate: `<live>/overlay/config/agents.json`, `<live>/config/agents.json`, `<live>/data/local.env`, `<live>/data/tasks/**`, `**/.claude/settings.json`, `**/.claude/settings.local.json`, `~/.claude.json`, `~/.codex/config.toml`, `**/.codex/hooks.json`, `/Library/Application Support/ClaudeCode/**`, `/etc/codex/**`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.gitconfig`, `**/.config/git/config`, `**/.git/hooks/**`, `**/.git/config`, `<live>/.git/HEAD`, `<live>/.git/index`, `<live>/.git/refs/**`, `<live>/.git/packed-refs`, `<live>/.git/info/**`, `<live>/.gitattributes`, `~/.config/cmux/**`, `~/.cmuxterm/claude-hook-sessions.json`, `~/.cmuxterm/codex-hook-sessions.json`, `~/.cmuxterm/claude-settings/**`
 
 Anything that would need a gate but cannot be read with certainty is gated as **opaque**.

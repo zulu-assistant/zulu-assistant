@@ -17,6 +17,10 @@ export const QUESTION_MAX = 200;
 export const QUESTION_FULL_MAX = 4000;
 
 const HOUR = 3600e3;
+// #904 B: a row the agent was told it can redo and withdraw costs a quarter for its first 10 minutes, so it sits below
+// real asks while the agent has the time to withdraw it; after that it is ordered as any other row.
+export const AVOIDABLE_FACTOR = 0.25;
+export const AVOIDABLE_QUIET_H = 10 / 60;
 
 /** What waiting on this item costs (pure). An unknown priority counts as normal. */
 export function costOf(kind, priority, hours) {
@@ -90,7 +94,8 @@ export function decideRows(view, tasks, { now = Date.now(), directory = [], outs
         id: it.id, kind: it.kind, task: g.task, gate: it.gate || null,
         priority: t.priority || 'normal',
         hours: Math.round(hours * 10) / 10,
-        cost: Math.round(costOf(it.kind, t.priority, hours) * 10) / 10,
+        cost: Math.round(costOf(it.kind, t.priority, hours) * (it.avoidable && hours < AVOIDABLE_QUIET_H ? AVOIDABLE_FACTOR : 1) * 10) / 10,
+        ...(it.avoidable ? { avoidable: it.avoidable } : {}),
         // an outside task shows its number and the intake only, as the wakes do
         title: out ? `#${g.task} · ${t.source?.via || (t.requester === 'github' ? 'github' : 'outside')} intake` : cut(oneLine(t.title ?? g.title ?? ''), TITLE_MAX),
         outside: out,
@@ -112,6 +117,8 @@ export function decideRows(view, tasks, { now = Date.now(), directory = [], outs
     oldestH: ages.length ? Math.max(...ages) : null,
     waitP90H: Number.isFinite(waitP90H) ? Math.round(waitP90H * 10) / 10 : null,
     snoozedCount: view?.snoozedCount || 0,
+    // #906: the stale list's threshold rides with the rows (the page filters; nothing else changes)
+    ...(view?.staleHours > 0 ? { staleHours: view.staleHours, staleCount: ages.filter((h) => h >= view.staleHours).length } : {}),
   };
 }
 

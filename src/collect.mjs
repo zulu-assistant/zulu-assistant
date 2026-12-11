@@ -8,6 +8,7 @@ import path from 'node:path';
 import { acrossWindows } from './cmux-windows.mjs';
 import { plainSessions } from './sessions-plain.mjs';
 import { claudeGaugeForFile } from './context.mjs';
+import { parsePsAges } from './run-age.mjs';
 import { JOBS, DOCKER_CONTAINERS, ENDPOINTS, CRON, CRON_DRIFT, DISK, MEM, PROCESSES, SETTINGS } from './config.mjs';
 
 function run(cmd, args, timeoutMs = 8000) {
@@ -28,23 +29,28 @@ export async function getPlists() {
     const json = await run('plutil', ['-convert', 'json', '-o', '-', file], 4000);
     if (!json) continue;
     try {
-      const p = JSON.parse(json);
-      const args = p.ProgramArguments || [];
-      const selfheal = args.findIndex((a) => a.includes('selfheal-runner.sh'));
-      byLabel.set(job.label, {
-        args,
-        selfheal: selfheal >= 0 ? { marker: args[selfheal + 1], slotspec: args[selfheal + 2] } : null,
-        calendar: p.StartCalendarInterval || null,
-        interval: p.StartInterval || null,
-        keepAlive: p.KeepAlive === true,
-        // a registry `log:` beats the plist when the job writes its real log elsewhere
-        outLog: job.log ? String(job.log).replace(/^~(?=$|\/)/, os.homedir()) : (p.StandardOutPath || null),
-        errLog: p.StandardErrPath || null,
-      });
+      byLabel.set(job.label, plistRecord(job, JSON.parse(json)));
     } catch { /* unparseable plist -> treated as missing */ }
   }
   plistCache = { at: Date.now(), byLabel };
   return byLabel;
+}
+
+// one plist (as plutil's JSON) → what the cards read
+export function plistRecord(job, p) {
+  const args = p.ProgramArguments || [];
+  const selfheal = args.findIndex((a) => a.includes('selfheal-runner.sh'));
+  return {
+    args,
+    selfheal: selfheal >= 0 ? { marker: args[selfheal + 1], slotspec: args[selfheal + 2] } : null,
+    calendar: p.StartCalendarInterval || null,
+    interval: p.StartInterval || null,
+    keepAlive: p.KeepAlive === true,
+    keepAliveRaw: p.KeepAlive ?? null,   // #953: any KeepAlive (true or a condition dict) = always-on, never run-age judged
+    // a registry `log:` beats the plist when the job writes its real log elsewhere
+    outLog: job.log ? String(job.log).replace(/^~(?=$|\/)/, os.homedir()) : (p.StandardOutPath || null),
+    errLog: p.StandardErrPath || null,
+  };
 }
 
 // ---- launchctl list -> { label: { pid, lastExit } } ----
@@ -61,6 +67,34 @@ export async function getLaunchctl() {
     });
   }
   return map;
+}
+
+// ---- run ages (#953): ps etime for the pids launchd reports for scheduled jobs ----
+// One call for all of them. null = ps did not answer (the reading then changes no colour).
+// ps exits 1 when a listed pid is not alive any more (it ended between launchctl and ps): that is an
+// answer (the live ones are listed, the rest have no age), not an unread ps. A timeout or a kill is
+// unread even with partial output (a cut-off listing must not read as "these pids ended"), and so is
+// any other failure.
+export function psAnswer(err, stdout) {
+  if (!err) return String(stdout || '');
+  if (err.killed || err.signal) return null;
+  if (err.code === 1) return String(stdout || '');
+  return null;
+}
+
+function runPs(args) {
+  return new Promise((resolve) => {
+    execFile('ps', args, { timeout: 4000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 },
+      (err, stdout) => resolve(psAnswer(err, stdout)));
+  });
+}
+
+export async function getRunAges(pids, runner = runPs) {
+  const list = [...new Set(pids.filter((p) => Number.isInteger(p) && p > 0))];
+  if (!list.length) return new Map();
+  const out = await runner(['-o', 'pid=,etime=', '-p', list.join(',')]);
+  if (out == null) return null;
+  return parsePsAges(out);
 }
 
 // ---- selfheal markers -> { markerName: epochSeconds } ----

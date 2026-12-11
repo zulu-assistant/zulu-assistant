@@ -62,7 +62,9 @@ test('examples/ twins: same registry exports and SETTINGS keys as the live overl
   const live = await import('../src/config.mjs');
   const names = ['DOMAINS', 'ENDPOINTS', 'PROCESSES', 'CRON', 'CRON_DRIFT', 'MEM', 'CONTEXT', 'DISK', 'JOBS', 'DOCKER_CONTAINERS', 'SETTINGS'];
   for (const n of names) assert.ok(ex[n] !== undefined, `examples missing ${n}`);
-  if (overlayIsTracked()) assert.deepEqual(Object.keys(ex.SETTINGS).sort(), Object.keys(live.SETTINGS).sort());
+  // a lane withheld from the public edition has no key in the examples (#1065: the pre-read verifier)
+  const WITHHELD_KEYS = ['preread'];
+  if (overlayIsTracked()) assert.deepEqual(Object.keys(ex.SETTINGS).sort(), Object.keys(live.SETTINGS).filter((k) => !WITHHELD_KEYS.includes(k)).sort());
   for (const f of ['config/agents.json', 'config/mesh.json', 'config/models.json', 'config/TRIAGE.md', 'POLICY.md', 'MISSION-CONTROL.md', 'policy.json'])
     await readFile(path.join(ROOT, 'examples', f));                       // every overlay file has a twin
 });

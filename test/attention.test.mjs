@@ -124,7 +124,8 @@ test('strip rendering (full board + ?dock=1): decisions open with buttons, block
     // #437: the decision comes first and open, with its buttons; the block waits in one closed fold
     assert.deepEqual([r.decisions, r.blocks], [1, 1]);
     assert.equal((r.html.match(/class="att-row/g) || []).length, 1, 'only decisions in the list');
-    assert.match(r.html, /#7<\/span><span class="task-title">Ship the widget<\/span><span class="att-items">⛨ g1 · ⛨ g2 · ⚑ approval<\/span><span class="chip att-n">3<\/span>/);
+    // #906: the row's wait sits between the items and the count
+    assert.match(r.html, /#7<\/span><span class="task-title">Ship the widget<\/span><span class="att-items">⛨ g1 · ⛨ g2 · ⚑ approval<\/span><span class="att-age"[^>]*>\d+[mhd]<\/span><span class="chip att-n">3<\/span>/);
     assert.match(r.html, /class="att-row is-open" data-att-task="7"/);
     assert.match(r.html, /data-att-toggle="7" data-att-decision="1" aria-expanded="true"/);
     assert.deepEqual(rows.map((x) => x.id), [7], 'the decision renders its task row (the buttons); the block does not');

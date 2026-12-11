@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import os from 'node:os';
 import path from 'node:path';
-import { classify, parseCommand, commandCwd, shippedRulesMissing, isEnforced, wouldEnforce, headlessName, isHeadless, compileTriggers, triggerLines, cmdHash, describeToolCall, dryHash, scriptPath, shellQuote, repoSlug, globMatch, positionals, pushAddress, pushSlug, isShellTool, UNREAD_MARK, HASH_VERSION, DEFAULT_POLICY, OPAQUE, CHECKS, CHECK_MODES, MCP_UNLISTED, mcpParts, mcpAllowKey, checkMode, namesBoard, scriptsRun, scriptsEditedInCall, pushedRefs, pinnedMerge, ownPin } from './gates.mjs';
+import { classify, parseCommand, commandCwd, shippedRulesMissing, isEnforced, wouldEnforce, headlessName, isHeadless, compileTriggers, triggerLines, cmdHash, describeToolCall, dryHash, scriptPath, shellQuote, repoSlug, globMatch, positionals, pushAddress, pushSlug, isShellTool, UNREAD_MARK, HASH_VERSION, DEFAULT_POLICY, OPAQUE, CHECKS, CHECK_MODES, MCP_UNLISTED, mcpParts, mcpAllowKey, checkMode, namesBoard, scriptsRun, scriptsEditedInCall, pushedRefs, pinnedMerge, ownPin, everySessionHold } from './gates.mjs';
 import { hookIdentity } from './caller.mjs';
 import { createGateStore, auditRows, focusOf, runOut, runUnseen, RUN_SEEN_MINUTES } from './gate-ledger.mjs';
 import { containsSecret, LIVE_STATUSES, activeProgramGo } from './tasks.mjs';
@@ -128,7 +128,7 @@ export const LATE_GRANT_NOTE = 'a grant was presented after its time was over';
 export const RELEASE_MS = 30_000;
 
 const MODES = ['enforce', 'observe', 'off'];
-const WHENS = ['pushProtected', 'outsideRepo', 'engineStart', 'installerWrite', 'gitConfigWrite', 'gitRefWrite', 'liveCheckout', 'boardProcess', 'gitDashC', 'ghApiWrite', 'ghPublicRepo', 'curlWrite', 'browserAction', 'uiScript', 'otherPane', 'paneCommand'];
+const WHENS = ['pushProtected', 'outsideRepo', 'engineStart', 'installerWrite', 'gitConfigWrite', 'gitRefWrite', 'liveCheckout', 'boardProcess', 'gitDashC', 'ghApiWrite', 'ghPublicRepo', 'curlWrite', 'browserAction', 'uiScript', 'otherPane', 'paneCommand', 'containerInside', 'containerLifecycle'];
 
 /** Validate a policy object; returns a list of problems (empty = ok). */
 export function policyProblems(p) {
@@ -171,6 +171,8 @@ export function policyProblems(p) {
     for (const r of c.rules || []) {
       if (!(r.bin || r.script || r.scriptIn || r.tool || r.sql || r.pathAny || r.pathWrite || r.pathGuard || r.textAny)) out.push(`class ${c.id}: a rule needs bin, script, scriptIn, tool, sql, pathAny, pathWrite, pathGuard or textAny`);
       if (r.check && !CHECKS.includes(r.check)) out.push(`class ${c.id}: rule check "${r.check}" is not a known check`);
+      // #981 part 2: only `true` holds observed sessions; anything else would read as "no" and say nothing
+      if (r.everySession !== undefined && r.everySession !== true) out.push(`class ${c.id}: everySession must be true (or absent)`);
       if (r.when && !WHENS.includes(r.when)) out.push(`class ${c.id}: when "${r.when}" is not known`);
       for (const k of ['tool', 'sql']) if (r[k]) { try { new RegExp(r[k]); } catch { out.push(`class ${c.id}: ${k} is not a valid regex`); } }
       // every @list a rule names must exist
@@ -202,12 +204,25 @@ export const OPAQUE_HINTS = Object.freeze({
   program: (t, g) => `Before you wait: if this program only edits files, make the change with the Edit or Write tool instead: those are read for the file they touch, and a guarded file is held there too. Then withdraw this row: task.sh withdraw ${t} ${g} '<why it is not needed>'. If the program does more, wait for the owner as above.`,
   message: (t, g) => `Before you wait: if the gated word is only in text the command passes on (a message, a note), write that text as one literal argument in single quotes instead, with no apostrophe inside, no variable and no heredoc (for a message: agent-send.sh <to> '<text>' --task <its task>). Then withdraw this row: task.sh withdraw ${t} ${g} '<why it is not needed>'. If the command does what the word says, wait for the owner as above.`,
 });
-export function opaqueHint(t, g, engine = 'claude') {
-  if (g?.cls !== 'opaque') return '';
+/** #904: which of the two hints this row gets ('program' | 'message' | null), from the board's own class and reason,
+ *  never from the agent. The row carries it as `avoidable`: a note for the owner ("likely not needed") and a lower
+ *  place on the decide page for its first minutes. It holds, files and decides exactly as before. */
+export function avoidableKind(g, engine = 'claude') {
+  if (g?.cls !== 'opaque') return null;
   const why = String(g.why || '');
-  if (/program (from a heredoc|passed on the command line) mentions a gated action/.test(why)) return engine === 'claude' ? ` ${OPAQUE_HINTS.program(t, g.id)}` : '';
-  if (/a gated pattern the parser could not attribute/.test(why)) return ` ${OPAQUE_HINTS.message(t, g.id)}`;
-  return '';
+  if (/program (from a heredoc|passed on the command line) mentions a gated action/.test(why)) return engine === 'claude' ? 'program' : null;
+  if (/a gated pattern the parser could not attribute/.test(why)) return 'message';
+  return null;
+}
+/** #996: the parser could not balance the call (an unclosed `$(`, quote, bracket or heredoc). Text only: the split hint.
+ *  NOT `avoidable` (most such rows ran on the owner's approval), so the row keeps
+ *  its place and its ring; the mark waits for a week of readings. */
+export const PARSE_FAILED = /\b(unbalanced|unterminated)\b/;
+export const SPLIT_HINT = (t, g) => `Before you wait: the board could not read this call as written. If it bundles several steps (a commit, a push, a pull request with inline text), run them as plain single calls, one by one: git commit -F <file>, then git push, then gh pr create --body-file <file>. Then withdraw this row: task.sh withdraw ${t} ${g} '<why it is not needed>'. If one call really needs the owner, wait for the owner as above.`;
+export function opaqueHint(t, g, engine = 'claude') {
+  const k = avoidableKind(g, engine);
+  if (k) return ` ${OPAQUE_HINTS[k](t, g.id)}`;
+  return g?.cls === 'opaque' && PARSE_FAILED.test(String(g.why || '')) ? ` ${SPLIT_HINT(t, g.id)}` : '';
 }
 // #786 C: a new row whose text nearly matches a row on the same task (seen: g4's text again with `cd <repo> &&` in front
 // after g4 had run; the same text after the approval had been used). A note for the owner and the agent only: the
@@ -301,6 +316,8 @@ export const NEAR_COPY_TEXT = {
   pending: (t, of) => `This nearly matches ${of} on task #${t}, which is already waiting for the owner.`,
 };
 export const denyText = {
+  // pick 3 (12-06): the row is filed as always; the agent is told where it landed and how to move it
+  focusNote: (t, newest, gid) => `Your focus is #${t}; the newest task you claimed is #${newest}. If this call belongs there: task.sh withdraw ${t} ${gid} '<why>', then task.sh focus ${newest} and run it again.`,
   pending: (t, g, { noWake = false } = {}) => `GATE: ${g.label} — not run. Waiting on the owner, task #${t} (gate ${g.id})${g.previously ? `; it was approved before (${String(g.previously.at).slice(11, 16)}Z, ${g.previously.gate}) but expired unused, so the owner is asked again` : ''}. ${noWake
     ? `This session cannot be woken: run the same command again after the owner approves (an approval lasts ${Number(g.ttlMinutes) || 120} minutes). Do not change it or work around it.`
     : "You'll be woken when they decide; do not retry it or work around it."}`,
@@ -338,7 +355,7 @@ export const denyText = {
   late: () => 'stale request (the hook already gave up)',
 };
 
-export function createGateService({ root, ledger, policyFile, identifyWs, headlessWs = () => null, mcName = async () => 'mission-control', isPrivateRepo = ghIsPrivate, prInfo = ghPrInfo, recordEvent = async () => {}, afterTaskChange = async () => {}, ownerId = 'owner', home = os.homedir(), git = defaultGit, now = () => Date.now(), stateDir, board, receiptChain = 'on', surfaceUrl = async () => null }) {
+export function createGateService({ root, ledger, policyFile, identifyWs, headlessWs = () => null, mcName = async () => 'mission-control', isPrivateRepo = ghIsPrivate, prInfo = ghPrInfo, recordEvent = async () => {}, afterTaskChange = async () => {}, ownerId = 'owner', home = os.homedir(), git = defaultGit, now = () => Date.now(), stateDir, board, receiptChain = 'on', surfaceUrl = async () => null, landingProfile = () => null }) {
   const store = createGateStore(stateDir || path.join(root, 'data', 'guardrails'));
   // #636: `git` (the one given, or the default asynchronous reader) is read only through a check's cache: every
   // helper below that calls git(cwd, args) gets the current check's answer, synchronously, or a recorded miss that
@@ -661,6 +678,14 @@ export function createGateService({ root, ledger, policyFile, identifyWs, headle
   }
 
   async function liveTasksOf(agent) { return (await ledger.list({ owner: agent, status: 'live' })) || []; }
+  /** Pick 3: the live task the agent claimed or started most recently (its own history steps), or null. */
+  async function newestClaimed(agent) {
+    let best = null;
+    for (const t of await liveTasksOf(agent)) {
+      for (const h of t.history || []) if ((h.op === 'claim' || h.op === 'start') && h.by === agent && (!best || String(h.at) > best.at)) best = { id: t.id, at: String(h.at) };
+    }
+    return best?.id ?? null;
+  }
   async function findByHash(agent, hash) {
     for (const t of await ledger.list({ status: 'live' })) {
       const gs = (t.gates || []).filter((g) => g.cmdHash === hash && g.agent === agent);
@@ -839,6 +864,13 @@ export function createGateService({ root, ledger, policyFile, identifyWs, headle
       await settle();
       if (!force && agent === declared) r = await fixed(() => classify(call, p, { ...ctx, missionControl: true }));
     }
+    // #981 (MC's choice): the triage pass keeps one plain restart of a listed production container, only when the
+    // process behind the call IS its launchd job (caller evidence: kind 'job', mapped to headless:triage). A declared
+    // name (MESH_GATE_IDENTITY) never proves it; evidence is looked up here whatever the names mode.
+    if (input.event !== 'post' && r.verdict === 'gate' && r.rule?.exceptTriageRestart && declared === 'headless:triage') {
+      const ev = typeof evidence === 'function' ? await within(evidence, budgetMs) : null;
+      if (ev && ev !== LATE && ev.kind === 'job' && ev.name === 'headless:triage') r = await fixed(() => classify(call, p, { ...ctx, triageProven: true }));
+    }
     if (input.event !== 'post' && mcpParts(tool)) await noteMcp(tool, input, agent).catch(() => {});
 
     // dry-run bookkeeping: watched scripts run without their write flags
@@ -890,7 +922,14 @@ export function createGateService({ root, ledger, policyFile, identifyWs, headle
     if (mode === 'off') return { decision: 'pass' };
 
     await settle();
-    const enforced = mode === 'enforce' && (force || isEnforced(p, agent, { registered: !agent.startsWith('unregistered:') }));
+    let enforced = mode === 'enforce' && (force || isEnforced(p, agent, { registered: !agent.startsWith('unregistered:') }));
+    // #981 part 2: a rule marked `everySession` holds observed sessions too. MC's E1: never read off the one rule on the
+    // verdict (another held command in the call would carry it away): the call is read again against those rules alone,
+    // and only their hold counts. Everything else about an observed session stays observed. Board mode still wins.
+    if (!enforced && mode === 'enforce') {
+      const every = await fixed(() => everySessionHold(call, p, ctx));
+      if (every) { r = every; enforced = true; }
+    }
     // what the owner sees: the shell command, or for any other tool the tool + its full input
     const toolInput = tool !== 'Bash' && input.toolInput && typeof input.toolInput === 'object' ? input.toolInput : null;
     const text = toolInput ? describeToolCall(tool, toolInput) : command;
@@ -1027,8 +1066,10 @@ export function createGateService({ root, ledger, policyFile, identifyWs, headle
       base.why = `${base.why} · previously approved ${String(earlier.at).slice(11, 16)}Z (#${earlier.task} ${earlier.gate}), expired unused`;
     }
     // a merge row says which PR: title, branches and repo, looked up when the gate is filed
+    let prBase = null;                                 // #962: the PR's base branch as read (the landing profile needs it)
     if (r.cls === 'merge' && r.cmd) {
       const s = r.prRead !== undefined ? r.prRead : await readPr(r.cmd, folderOf(r, cwd), input);
+      prBase = s?.base || null;
       if (!s && (r.cmd.folderUnread || r.cmd.folderUnsure)) base.why = `${base.why} · PR not read (${r.cmd.folderUnsure ? 'folder unsure' : 'folder not named'})`;
       // #584 PR 2: something before the merge in the same call may move the PR head (a push, a commit, a script): the head
       // read now is not the one merged, so the row shows none and says what runs first
@@ -1131,6 +1172,23 @@ export function createGateService({ root, ledger, policyFile, identifyWs, headle
     // last deadline check, so a late read files nothing (#708 D)
     const near = nearCopyOf((await ledger.get(where.id))?.gates || [], base, now());
     if (near) base.nearCopy = near;
+    // #904: the row the agent was told it can redo another way and withdraw (a note; decides nothing)
+    const avoidable = avoidableKind(base, engine);
+    if (avoidable) base.avoidable = avoidable;
+    // #962: the landing profile (src/landing-chain.mjs). Only here, on a row filed for the owner: a merge auto-approved
+    // under a program go above never gets one. The board's own reads decide it; nothing the caller sends can.
+    // #993: a bound push (ref read by the board above) may carry the app profile; the slug is the board's own reading of
+    // where the push goes, and the read stamps are Mission Control's on this task (A1). Observe only in this build.
+    // Any engine, Codex included (an app's agent may be Codex). The Codex folder rules already decide
+    // the binding: a push from an unread or unsure folder gets no ref above, so no profile; folderOf reads none either.
+    const pushSlug = r.cls === 'push' && base.ref?.kind === 'push' && !(r.cmd?.folderUnread || r.cmd?.folderUnsure)
+      ? await fixed(() => targetSlug(r, folderOf(r, cwd), command, input.ghRepo || null, p.lists)).catch(() => null) : null;
+    const followUps = engine === 'claude' && r.cls === 'merge' && typeof input.command === 'string'
+      ? await Promise.resolve(landingProfile({ cls: r.cls, ref: base.ref, prBase, alone: landingAlone(command) })).catch(() => null)
+      : pushSlug
+        ? await Promise.resolve(landingProfile({ cls: r.cls, ref: base.ref, slug: pushSlug, stamps: (await ledger.get(where.id))?.mc_reads || [] })).catch(() => null)
+        : null;
+    if (followUps) base.followUps = followUps;
     if (late()) return { decision: 'deny', reason: denyText.late(), stale: true };   // #708: the standing check reads too
     const u = await ledger.update(where.id, { op: 'gate_request', actor: 'board', gate: base }, { gateSystem: true });
     const g = u.task.gates[u.task.gates.length - 1];
@@ -1140,7 +1198,10 @@ export function createGateService({ root, ledger, policyFile, identifyWs, headle
       + (/is not bound to a (commit|head) \(run before it in the same call/.test(base.why || '') ? ` ${denyText.boundHint()}` : '')
       + opaqueHint(where.id, g, engine)
       + (g.nearCopy ? ` ${NEAR_COPY_TEXT[g.nearCopy.status](where.id, g.nearCopy.of)}` : '');
-    return { decision: 'deny', reason: denyText.pending(where.id, g, { noWake: cannotWake(agent) }) + hint, task: where.id, gate: g.id };
+    // pick 3 (12-06): a row that landed on a task other than the newest one the agent claimed says so (940 g13)
+    const newest = where.created ? null : await newestClaimed(agent).catch(() => null);
+    const focusNote = newest && newest !== where.id ? ` ${denyText.focusNote(where.id, newest, g.id)}` : '';
+    return { decision: 'deny', reason: denyText.pending(where.id, g, { noWake: cannotWake(agent) }) + hint + focusNote, task: where.id, gate: g.id };
     });
   }
 
@@ -1347,7 +1408,7 @@ export function createGateService({ root, ledger, policyFile, identifyWs, headle
     return chain.verify(await ledger.list(), { only: taskId });
   }
 
-  return { check, callerReadings: () => ({ ...readings }), locksHeld: () => callLocks.size, verifyTriggers, verifyMcpAllow, afterDecision, card, audit, verifyChain, chain, reconcile, expireRunOut, loadPolicy, store, autoFocus, setFocus: (a, id) => store.setFocus(a, id, { explicit: true }), policy: () => policy, policyError: () => policyError };
+  return { check, callerReadings: () => ({ ...readings }), locksHeld: () => callLocks.size, releasesHeld: () => { pruneReleases(); return releases.length; }, verifyTriggers, verifyMcpAllow, afterDecision, card, audit, verifyChain, chain, reconcile, expireRunOut, loadPolicy, store, autoFocus, setFocus: (a, id) => store.setFocus(a, id, { explicit: true }), policy: () => policy, policyError: () => policyError };
 }
 
 /** Claude: Bash/Read/Edit/Write/mcp__*; Codex shells arrive as shell/exec_command/local_shell. */

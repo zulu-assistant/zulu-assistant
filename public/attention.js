@@ -14,6 +14,10 @@
   // a gate's context (public repo, deploys on push, …) rides on its chip: fixed texts from BoardDecide, never the agent's
   const ctxOf = (it) => { const t = it.kind === 'gate' && root.BoardDecide?.contextTexts ? root.BoardDecide.contextTexts(it.context) : []; return t.length ? ` (${t.join(', ')})` : ''; };
   const itemChip = (it) => `${KIND[it.kind] || '·'} ${it.kind === 'gate' ? it.gate : it.kind === 'decision' ? 'approval' : 'blocked'}${ctxOf(it)}`;
+  // #906: how long an ask has waited, written as the decide page writes it; `stale` from the board's threshold
+  const age = (h) => (h == null ? '' : h < 1 ? `${Math.round(h * 60)}m` : h < 48 ? `${Math.round(h)}h` : `${Math.round(h / 24)}d`);
+  const isStale = (h, o) => h != null && o.staleHours != null && h >= o.staleHours;
+  const ageHtml = (h, o) => (h == null ? '' : `<span class="att-age${isStale(h, o) ? ' is-stale' : ''}" title="waiting on you for ${o.esc(age(h))}">${o.esc(age(h))}${isStale(h, o) ? ' · <span aria-hidden="true">⧗</span>stale' : ''}</span>`);
   const hhmm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
   const armedFor = (armed, key, decision, now) => !!(armed && armed.task === key && armed.decision === decision && now < armed.until);
 
@@ -51,7 +55,7 @@
     const chips = g.items.map(itemChip).join(' · ');
     const body = open && t ? (() => { const v = visibleTask(t, g); return o.taskRow(v.task, { hideAsk: v.hideAsk }); })() : '';
     return `<div class="att-row${open ? ' is-open' : ''}${back ? ' is-back' : ''}" data-att-task="${g.task}">
-    <button class="att-head" data-att-toggle="${g.task}"${decision ? ' data-att-decision="1"' : ''} aria-expanded="${open}"><span class="att-caret" aria-hidden="true">${open ? '▾' : '▸'}</span><span class="task-id">#${g.task}</span><span class="task-title">${o.esc(g.title)}</span><span class="att-items">${o.esc(chips)}</span><span class="chip att-n">${g.items.length}</span>${back ? '<span class="chip att-back" title="a snooze ran out; this is waiting again"><span aria-hidden="true">↺</span>BACK</span>' : ''}</button>
+    <button class="att-head" data-att-toggle="${g.task}"${decision ? ' data-att-decision="1"' : ''} aria-expanded="${open}"><span class="att-caret" aria-hidden="true">${open ? '▾' : '▸'}</span><span class="task-id">#${g.task}</span><span class="task-title">${o.esc(g.title)}</span><span class="att-items">${o.esc(chips)}</span>${ageHtml(g.waitH, o)}<span class="chip att-n">${g.items.length}</span>${back ? '<span class="chip att-back" title="a snooze ran out; this is waiting again"><span aria-hidden="true">↺</span>BACK</span>' : ''}</button>
     ${o.workspace && g.owner ? `<div class="att-ws">${o.esc(g.owner)} · ${o.workspace(g.owner)}</div>` : ''}
     ${open || o.picking.has(String(g.task)) || o.results.has(`snooze:${g.task}`) ? snoozeControl(g.task, o) : ''}
     ${body}
@@ -77,11 +81,13 @@
   function renderStrip(view, tasks, opts = {}) {
     const o = {
       esc: defEsc, expanded: new Set(), collapsed: new Set(), picking: new Set(), results: new Map(), armed: null,
-      now: Date.now(), taskRow: () => '', ...opts, tasks,
+      now: Date.now(), taskRow: () => '', staleHours: view?.staleHours ?? null, ...opts, tasks,
     };
     const groups = view?.groups || [];
     const snoozed = view?.snoozed || [];
-    const decisions = groups.filter(isDecision);
+    // #904 B: a row whose every decision is one the agent was told it can withdraw goes after the others (order only)
+    const onlyAvoidable = (g) => g.items.filter((i) => i.kind !== 'block').every((i) => i.avoidable);
+    const decisions = groups.filter(isDecision).sort((a, b) => Number(onlyAvoidable(a)) - Number(onlyAvoidable(b)));
     const blocks = groups.filter((g) => !isDecision(g));
     const html = decisions.length ? decisions.map((g) => groupRow(g, o)).join('')
       : blocks.length || o.dock ? BOARD_NOTHING : '';

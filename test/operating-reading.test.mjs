@@ -156,3 +156,22 @@ test('poll hook: observe = ticker only; on = one task created once, one comment 
   assert.equal((await ledger.get(st.task)).comments.length, task.comments.length + 1);
   assert.match(lines.at(-1), new RegExp(`→ #${st.task}$`));
 });
+
+test('poll hook: extra lines join the posted reading (window passed); a failing extra drops only its lines (#743)', async () => {
+  const ledger = createLedger(tmp());
+  const file = path.join(tmp(), 'state.json');
+  const mon = new Date(2026, 2, 2, 8, 30);
+  const seen = [];
+  const extra = async (w) => { seen.push(w); return ['Lane spend:', '  a: 1 runs']; };
+  await maybeOperatingReading({ cfg: { mode: 'on', owner: 'gamma-agent' }, ledger, owner: OWNER.id, now: mon, file, extra });
+  const id = JSON.parse(readFileSync(file, 'utf8')).task;
+  const text = (await ledger.get(id)).comments.at(-1).text;
+  assert.match(text, /^OPERATING READING[\s\S]*\nLane spend:\n {2}a: 1 runs$/);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].to - seen[0].from, 7 * 24 * H);
+  writeFileSync(file, JSON.stringify({ task: id }));
+  await maybeOperatingReading({ cfg: { mode: 'on' }, ledger, owner: OWNER.id, now: mon, file, extra: async () => { throw new Error('x'); } });
+  const last = (await ledger.get(id)).comments.at(-1).text;
+  assert.match(last, /^OPERATING READING/);
+  assert.doesNotMatch(last, /Lane spend/);
+});

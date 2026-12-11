@@ -2,7 +2,18 @@
 
 Each release is tested on one real install with the versions below. Newer versions usually work. If one doesn't, open an [Install report](https://github.com/zulu-assistant/zulu-assistant/issues/new/choose) with `zulu doctor`'s bundle.
 
-**Latest release: 1.4.0.** What is on `main` for the release after it is under Unreleased in the [changelog](../CHANGELOG.md). There was no public 1.1.0: what was built under that name shipped in 1.2.0.
+**Latest release: 1.5.0.** What is on `main` for the release after it is under Unreleased in the [changelog](../CHANGELOG.md). There was no public 1.1.0: what was built under that name shipped in 1.2.0.
+
+## 1.5.0 (2026-12-11)
+
+| Component | Tested version | Notes |
+|---|---|---|
+| macOS | 26.6.2 | Apple silicon |
+| cmux | 0.65.2 | unchanged from 1.4.0 |
+| Claude Code | 2.1.321 | unchanged from 1.4.0 |
+| Codex CLI | 0.170.0 | the pane probes are 1.4.0's; the install also ran 0.174.0, not re-probed |
+| Gemini CLI | 0.70.0 | resident engine only, outside Guardrails; the pane probes are 1.4.0's; the install also ran 0.73.0, not re-probed |
+| Node.js | 22.23 | ≥ 22 required; zero npm dependencies. The test suite also runs on Linux (Node 22) |
 
 ## 1.4.0 (2026-11-27)
 

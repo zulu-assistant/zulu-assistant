@@ -176,6 +176,25 @@ export const SETTINGS = {
   // line + the ops:reading card) | 'on' (also a weekly board comment on one ledger task, created once).
   // e.g. { mode: 'on', weekday: 1, hour: 8, owner: 'mission-control' } (task: <id> to post on an existing one)
   operatingReading: { mode: 'off' },
+  // Mission Control's duties (src/mc-duties.mjs): reminders the board keeps and sends to Mission Control at their time
+  // (mesh-cli.mjs duty …); frictionLog = a file whose dated lines (- MM-DD | …) should not lapse 3 days. 'observe' to use it.
+  mcDuties: { mode: 'off' },
+  // track record per gate class (src/track-record.mjs): 'observe' = a read-only page and a weekly reading section. Off.
+  trackRecord: { mode: 'off' },
+  // parked Codex/Gemini panes (src/parked-panes.mjs): 'observe' = ticker lines; 'on' = one block on the owner and one
+  // message to Mission Control per episode (a pane on a prompt or an unreadable screen for 10 min). Off here.
+  codexPanes: { mode: 'off' },
+  // weekly repo backup check (src/repo-watch.mjs): read-only git, never a fetch, over your agents' repos (the mesh
+  // directory) plus `repos`, minus `ignore`. Reports unpushed commits on any local branch, no remote, a checkout off
+  // its default branch and a count of modified tracked files; an amber card and one low task per episode.
+  // e.g. { mode: 'on', weekday: 0, hour: 2, owner: 'mission-control', repos: ['~/my-project'], ignore: [] }
+  repoWatch: null,
+  // a scheduled job whose one run has been alive past its limit (src/run-age.mjs): launchd starts no new run
+  // while it lives, so the job goes silent. 'observe' = a ticker line per episode and /api/status runAge;
+  // 'on' = an amber card too (off the alert ladder) and one notice to Mission Control per episode.
+  // Limits: interval jobs max(staleFactor × interval, 30 min), calendar jobs 120 min; `maxRunMinutes` on a
+  // JOBS entry overrides. e.g. { mode: 'on', calendarMinutes: 120, intervalFloorMinutes: 30 }
+  runAge: { mode: 'off' },
   // GitHub stats for your repos (stars, forks, watchers, clones, views — kept beyond GitHub's
   // 14 days) as board cards + a digest section; uses your gh login (traffic needs push access).
   // e.g. { repos: ['you/your-repo'], everyHours: 6 }
@@ -224,10 +243,17 @@ export const SETTINGS = {
   conversationView: { mode: 'off' },
   // daily decision page (src/decide-page.mjs): /?decide=1, everything waiting on the owner ordered by the
   // cost of waiting, with the strip's own buttons and an OPEN WORKSPACE button per row. 'on' to try it.
+  // staleHours (default 120) = when an ask reads `stale` and joins /?decide=1&stale=1; staleWeekly: 'on' = a
+  // Sunday 08:00 notice (desk, plus one phone ring when the relay is on) while any ask is that old.
   decidePage: { mode: 'off' },
+  // daily brief (src/brief.mjs): /?brief=1 and a BRIEF section leading the 08:00 digest. 'observe' to use it.
+  brief: { mode: 'off' },
   // asks nobody sees (src/read-asks.mjs): an agent's task comment that asks Mission Control for a read or a go,
   // with no mesh message after it, wakes Mission Control once after 10 min. 'on' to use it.
   readAsks: { mode: 'off' },
+  // landing chain (src/landing-chain.mjs): a merge into the board's own repository, approved by the owner, may carry a
+  // fixed list of follow-ups (CI read, pull, restart, version). 'observe' = readings only. 'off' = none of it.
+  landingChain: { mode: 'off' },
   // worktree-per-task (src/worktree.mjs): each spawned worker codes in its own git worktree,
   // <repo-parent>/wt-<task> on branch task/<task>-<slug>; ignored files (data/, .env*) are never copied in.
   // `task.sh worktree-clean N` removes one only when nothing would be lost. residents: true adds the

@@ -10,7 +10,7 @@ import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_POLICY, CHECKS } from '../src/gates.mjs';
-import { createGateService, denyText, opaqueHint, OPAQUE_HINTS } from '../src/gate-service.mjs';
+import { createGateService, denyText, opaqueHint, OPAQUE_HINTS, SPLIT_HINT, PARSE_FAILED } from '../src/gate-service.mjs';
 import { createLedger } from '../src/tasks.mjs';
 import { OWNER } from '../src/config.mjs';
 
@@ -34,6 +34,25 @@ async function setup() {
 const HEREDOC = "python3 - <<'EOF'\np='src/app.ts'\ns=open(p).read()\ns=s.replace('a','b')  # then gh pr merge 7\nopen(p,'w').write(s)\nEOF";
 const MESSAGE = 'M="head abc1234, not pushed; I push after your read" && echo "$M" | wc -c';
 const pre = (s, command) => s.svc.check({ event: 'pre', engine: 'claude', tool: 'Bash', command, cwd: s.work, identity: 'dispatch' });
+
+test('#996: a call the parser could not balance (a bundled commit + push + PR): held, filed, told to split it; NOT marked likely not needed', async () => {
+  const s = await setup();
+  const BUNDLE = 'git add -A && git commit -m "$(cat <<\'EOF\'\nfix the thing\nEOF\n)" && git push origin main && gh pr create --title "x" --body "$(cat <<\'EOF\'\nbody\nEOF';
+  const d = await pre(s, BUNDLE);
+  assert.equal(d.decision, 'deny'); assert.ok(d.task && d.gate, d.reason);
+  const g = (await s.gatesOf(d.task)).find((x) => x.id === d.gate);
+  assert.equal(g.cls, 'opaque'); assert.equal(g.status, 'pending');
+  assert.match(g.why, /unbalanced|unterminated/);
+  assert.equal(g.avoidable, undefined, 'no likely-not-needed mark (MC: 6 of 11 such rows ran on the owner approval)');
+  assert.ok(d.reason.endsWith(SPLIT_HINT(d.task, g.id)), d.reason);
+  assert.match(d.reason, /git commit -F <file>, then git push, then gh pr create --body-file <file>/);
+  assert.match(d.reason, new RegExp(`task\\.sh withdraw ${d.task} ${g.id}`));
+  // pure: only an opaque row whose reason is a parse failure; the two marked kinds keep their own hint
+  assert.equal(opaqueHint(5, { cls: 'opaque', id: 'g1', why: 'unbalanced $(' }), ` ${SPLIT_HINT(5, 'g1')}`);
+  assert.equal(opaqueHint(5, { cls: 'push', id: 'g1', why: 'unbalanced $(' }), '');
+  assert.equal(opaqueHint(5, { cls: 'opaque', id: 'g1', why: 'something else' }), '');
+  assert.ok(PARSE_FAILED.test('unterminated quote'));
+});
 
 test('a heredoc program that mentions a gated action: held, filed, and told to use the edit tool', async () => {
   const s = await setup();

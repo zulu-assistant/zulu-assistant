@@ -14,8 +14,11 @@ export const readAsksMode = (cfg) => (cfg && cfg.mode === 'on' ? 'on' : 'off');
 
 // Fixed patterns, from the comments that waited (753, 748): "PLAN for MC", "HEAD for MC to read",
 // "HEAD for your read, NOT pushed", plus the plan's list. A pattern names the reader or the go.
+// #975 (MC's read of the plan line; limit 1 counted first: +25 asks in 14 days, 24 real): up to three words may stand
+// between the reader and read|review|go ("for your pre-push review", "for MC's final read"), and "ready for your|MC".
 export const ASK_PATTERNS = [
-  /\bfor (?:your|MC'?s?|Mission Control'?s?) (?:read|review|go)\b/i,
+  /\bfor (?:your|MC'?s?|Mission Control'?s?)(?: [\w'-]+){0,3} (?:read|re-read|review|go)\b/i,
+  /\bready for (?:your|MC\b|Mission Control\b)/i,
   /\bfor (?:MC|Mission Control)\b(?: to (?:read|review|look))?/i,
   /\bwaiting (?:for|on) (?:your|MC'?s?|Mission Control'?s?) (?:read|review|go|word)\b/i,
   /\bawaiting (?:MC|Mission Control|your (?:read|review|go|word))\b/i,
@@ -42,7 +45,8 @@ export function findAsks(tasks, state, { now = Date.now(), notAgent = () => fals
   const wake = [];
   for (const t of tasks || []) {
     if (!t || !LIVE.has(t.status) || !t.owner || notAgent(t.owner)) continue;
-    const cs = Array.isArray(t.comments) ? t.comments : [];
+    // #975: the pre-read verifier's own comment is not an answer: the ask before it stays the one to watch
+    const cs = (Array.isArray(t.comments) ? t.comments : []).filter((x) => x.kind !== 'preread');
     const c = cs[cs.length - 1];
     if (!c || c.who !== t.owner || !asksForRead(c.text)) continue;
     const at = ms(c.at);

@@ -103,6 +103,43 @@ test('#786 B only the filer: not another agent, not Mission Control, the owner\'
   assert.equal((await s.gate()).status, 'pending', 'still waiting on the owner after every refusal');
 });
 
+test('pick 3 (12-06): Mission Control withdraws a row filed for ITSELF; a row filed for another agent stays refused', async () => {
+  const s = await setup();
+  // a row filed for Mission Control (the gate service files it under the board's own identity)
+  const r = await s.ledger.update(s.filed.task, { op: 'gate_request', actor: 'board', gate: { cls: 'merge', label: 'Merge a pull request', command: 'gh pr merge 9', agent: 'coordinator' } }, { gateSystem: true });
+  const own = r.task.gates.at(-1).id;
+  const mcWithdraw = (gate) => s.ledger.update(s.filed.task, { op: 'gate_withdraw', actor: 'coordinator', gate, reason: 'filed on the wrong task' }, { mc: true });
+  await refused(mcWithdraw(s.filed.gate), 403, /Mission Control does not withdraw rows filed for another agent/);
+  assert.equal((await s.gate()).status, 'pending', 'worker-a\'s row untouched');
+  const w = await mcWithdraw(own);
+  const g = await s.gate(own);
+  assert.equal(g.status, 'withdrawn'); assert.equal(g.withdrawn_by, 'coordinator');
+  assert.deepEqual([...(w.wake || [])], [], 'nobody is woken');
+  assert.match((await s.task()).comments.at(-1).text, /withdrawn by coordinator \(not a decision; nothing ran\)/);
+  // the owner's board and the intake stay refused for it too, and an approved MC row cannot be withdrawn
+  const r2 = await s.ledger.update(s.filed.task, { op: 'gate_request', actor: 'board', gate: { cls: 'merge', label: 'Merge a pull request', command: 'gh pr merge 10', agent: 'coordinator' } }, { gateSystem: true });
+  const two = r2.task.gates.at(-1).id;
+  await refused(s.ledger.update(s.filed.task, { op: 'gate_withdraw', actor: 'coordinator', gate: two, reason: 'x' }, { mc: true, decider: true }), 403, /not decided/);
+  await s.ledger.update(s.filed.task, { op: 'gate_decide', actor: OWNER.id, gate: two, decision: 'approve' }, { decider: true });
+  await refused(mcWithdraw(two), 409, /only a pending row can be withdrawn/);
+});
+
+test('pick 3 (12-06): a held call that lands on a task other than the newest one the agent claimed says "your focus is #N"', async () => {
+  const s = await setup();
+  // worker-a claims a newer task; its focus stays on the first one
+  const newer = await s.ledger.create({ title: 'Something newer', requester: 'coordinator', owner: 'worker-a', priority: 'normal' });
+  await s.ledger.update(newer.id, { op: 'claim', actor: 'worker-a' });
+  await s.svc.setFocus('worker-a', s.filed.task);
+  const d = await s.pre('gh pr merge 8 --squash -R acme/app');
+  assert.equal(d.decision, 'deny'); assert.equal(d.task, s.filed.task, 'filed on the focus, as always');
+  assert.match(d.reason, new RegExp(`Your focus is #${s.filed.task}; the newest task you claimed is #${newer.id}\\. If this call belongs there: task\\.sh withdraw ${s.filed.task} ${d.gate} '<why>', then task\\.sh focus ${newer.id} and run it again\\.`));
+  // the focus IS the newest claimed task: no note
+  await s.svc.setFocus('worker-a', newer.id);
+  const d2 = await s.pre('gh pr merge 11 --squash -R acme/app');
+  assert.equal(d2.task, newer.id);
+  assert.doesNotMatch(d2.reason, /Your focus is/);
+});
+
 test('#786 B a closed task: nothing is withdrawn (the row stays as the close left it)', async () => {
   const s = await setup();
   await s.ledger.update(s.filed.task, { op: 'cancel', actor: 'coordinator', text: 'not needed' }, { mc: true });

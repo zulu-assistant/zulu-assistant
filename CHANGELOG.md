@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-11
+
+**Guardrails reaches into production containers, and the board keeps track of what is waiting and for how long.** A command run inside a container you list, or a lifecycle verb on it, is held like a deploy, also for sessions that are otherwise only observed. Rows the agent can redo itself sit lower and ring later; an agent can withdraw its own row and is told when a row landed on the wrong task. New, all off in the examples: the age of every ask waiting on you and a weekly list of the stale ones, a daily brief, reminders Mission Control cannot lose, a check for scheduled runs that never end, a weekly check for work on no remote, a read-only track record per gate class, and readings of what a landing would do after your approval.
+
+### Security
+- **Commands inside production containers are held.** List your containers in the rules file (`lists.productionContainers`, and compose stacks in `lists.productionCompose` as `{ project, folder, containers }`; both empty in the shipped default, so nothing new is held until you list something). Then:
+  - **`container-exec`** (a new class, not standing): `exec`, `attach`, `cp` either way, `commit`, `export`, a `run` that joins a listed container or mounts a listed stack's folder or the docker socket, an `inspect` that can print the environment, and compose `exec`/`run`/`cp`/`attach`/`config`/`convert` on a listed stack.
+  - **`deploy`** gains the lifecycle verbs on a listed container or stack (`up down build pull create start stop restart kill rm pause unpause update rename`) and, once a list exists, `system`/`container`/`volume` prune and `volume rm`.
+  - docker, podman, nerdctl, `docker compose` and `docker-compose` are read; another daemon (`-H`, `--context`, `DOCKER_HOST=`), a variable or id-like target that is not listed, and a program that reads its commands from a pipe, `xargs`/`parallel`, or an indirect word (`eval`, `sh -c`, `find -exec`) are held as unread.
+  - **Every session:** the eight container rules carry `everySession: true`, so they hold sessions on `observeFor` (and unregistered ones) too; everything else such a session does stays observed.
+- **A brace opens or closes a group only where a command starts.** Any word beginning with `{` or `}` used to end the command, so the words after a placeholder (`find -exec … {} …`, `xargs -I{} … {} …`) were not read, and `{git push origin main}` (which zsh runs) was read with a refspec of `main}`. Now a brace in command position opens a group, a `}` at a word's end closes an open one, and anywhere else a brace is part of the word.
+
+### Added
+- **"Likely not needed" rows.** A row whose refusal told the agent how to do the change without one (an edit by a heredoc or inline program, a message in a variable) says so on your row, sits lower on the decide page for its first 10 minutes, and its first phone ring waits 2 minutes, so a row the agent withdraws in that time never rings. The hold and the buttons are unchanged.
+- **A held call on the wrong task says so.** When a call is filed on a task other than the newest one the agent claimed, its refusal names both and how to withdraw the row and refocus. Mission Control may withdraw a row filed for itself, never one filed for another agent.
+- **How long each ask has waited, and a stale list.** Every row waiting on you shows its age (from when it started waiting: a comment no longer resets it), and reads `⧗ stale` after `staleHours` (default 120). `/?decide=1&stale=1` lists only those, oldest first. With `decidePage.staleWeekly: 'on'`, one notice on Sunday 08:00 while the list is not empty (counts and ages only).
+- **A daily brief (`brief`, off in the examples).** `/?brief=1` and a BRIEF section leading the 08:00 digest: what changed since the last brief, the fleet, your decisions, the stale asks and a few numbers. Agents can put a one-line recommendation beside a row (`task.sh recommend N "…"`), shown as advice next to your buttons and never in a ring. `on` adds one morning phone ring. Optional business numbers from a local facts route you run (`brief.facts`).
+- **Mission Control's duties (`mcDuties`, off in the examples).** Dated reminders the board keeps and sends to Mission Control at their time (`mesh-cli.mjs duty add --task N --when "daily 09:00" "…"`), so a check-in outlives the session that set it; unacknowledged ones turn the card amber and, after 6 hours, tell you once.
+- **Scheduled runs that never end (`runAge`, off in the examples).** launchd starts no new run of a job while one is alive, so a run stuck on a read with no timeout silences the job while its card reads ok. The board reads the age of each scheduled job's live run (judged by its schedule, never RunAtLoad); past its limit (interval jobs `max(staleFactor × interval, 30 min)`, calendar jobs 120 min, `maxRunMinutes` per job) it says so once per episode, and under `on` the card turns amber (off the alert ladder). It never stops a run. The last 50 ended episodes are kept.
+- **A weekly check for work on no remote (`repoWatch`, null in the examples).** Read-only git (never a fetch) over your agents' repositories: unpushed commits on any local branch or a detached HEAD, no remote, a checkout off its default branch, a count of modified tracked files. An amber card and one low task to Mission Control per episode.
+- **Track record per gate class (`trackRecord`, off in the examples).** `/?record=1` and a weekly reading section: per class and per agent over 30 or 90 days, filed, approved, ran, declined, withdrawn, expired unused, changed by you, sent back by Mission Control before it, and time to decision. Counts only; nothing decides or suggests.
+- **Landing readings (`landingChain`, off in the examples).** A merge into the board's own repository that you approve can carry a fixed list of follow-ups (merged, CI, pull, restart, version). Under `observe` the board only reads and records what it would do; the runner for `on` is included and stops at the first thing that is not as expected. An observe-only profile reads the same for a change to a deploy-on-push app (checks, merge, deploy status).
+- **Codex panes: the mode on the tile, and parked panes (`codexPanes`, off in the examples).** Each Codex tile shows its approval mode, reviewer and sandbox, amber when the reviewer is not you or the sandbox is full access. A Codex or Gemini pane waiting at a prompt for 10 minutes is told once per episode (a ticker line; under `on` also Mission Control and one block on you).
+- **The context autopilot covers Codex and Gemini CLI too.** Codex panes follow the Claude Code sequence (save asked at 70%, `/compact` at the next idle moment at 80% once the save is seen, resume after). Gemini CLI compresses its own history at half of its model's limit, so for Gemini the board asks for the save at 40%, never types a command into its pane, and sends the resume once the session file shows the compression. A compaction an agent does itself after the save was asked (Gemini's own, Claude Code's auto-compact) also gets the resume. Per engine, `contextAutopilot.engines.<vendor>` sets `warnPct`, `compactPct`, `forcePct` or `compact: 'never'`; `continuity: { <name>: false }` keeps the agent's state file but makes its own task comment the save signal (for two agents sharing one file). A Gemini gauge still needs your model's window in `config/models.json`; Gemini sessions stay outside Guardrails.
+- **A Gemini pane is named by caller evidence.** A Gemini CLI process under cmux whose workspace, folder and exact program match a Gemini agent in the directory is that agent, so its calls no longer read as an unnamed local caller.
+
+### Changed
+- **Briefs say the edit-tool rule up front.** Resident and worker briefs say that file and note edits go through the Edit or Write tool, never an inline program or heredoc, and that an approved command runs alone, once.
+
 ## [1.4.0] - 2026-11-27
 
 **Fewer approval rows that need no decision, and a few ways for work not to sit unseen.** An agent can now withdraw a row it filed by mistake, a row that nearly repeats a live one says so, and an avoidable refusal says what to do instead. Opt-in: one page of everything waiting on you, ordered by the cost of waiting, and a wake for a read asked only in a task comment. Gemini CLI can run as a resident. An endpoint answering 5xx now reads down. Nothing changes in your rules file, and there is no migration.
@@ -540,7 +569,11 @@ First public release.
 - Publish manifest (checked locally with `scripts/publish.mjs --check`), and the scrub gate
   and gitleaks in CI.
 
-[Unreleased]: https://github.com/zulu-assistant/zulu-assistant/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/zulu-assistant/zulu-assistant/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/zulu-assistant/zulu-assistant/releases/tag/v1.5.0
+[1.4.0]: https://github.com/zulu-assistant/zulu-assistant/releases/tag/v1.4.0
+[1.3.2]: https://github.com/zulu-assistant/zulu-assistant/releases/tag/v1.3.2
+[1.3.1]: https://github.com/zulu-assistant/zulu-assistant/releases/tag/v1.3.1
 [1.3.0]: https://github.com/zulu-assistant/zulu-assistant/releases/tag/v1.3.0
 [1.2.4]: https://github.com/zulu-assistant/zulu-assistant/releases/tag/v1.2.4
 [1.2.3]: https://github.com/zulu-assistant/zulu-assistant/releases/tag/v1.2.3

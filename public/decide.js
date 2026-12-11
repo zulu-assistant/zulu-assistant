@@ -85,6 +85,55 @@
     return `<div class="gate-meta gate-near"><span aria-hidden="true">≈</span> near copy of ${esc(n.of)} on this task (${what}${n.status === 'executed' ? at : ''})</div>`;
   }
 
+  /** #904: a row the agent was told it can usually redo another way and withdraw. A note only: the buttons and what
+   *  they do are unchanged. Fixed words for the two kinds the board sets; anything else shows nothing. */
+  const AVOIDABLE_TEXT = {
+    program: 'likely not needed: the agent was told to make this edit with its edit tool instead and withdraw this row. Leave it a few minutes.',
+    message: 'likely not needed: the agent was told to pass this text as one plain argument instead and withdraw this row. Leave it a few minutes.',
+  };
+  function avoidableHtml(k) {
+    return AVOIDABLE_TEXT[k] ? `<div class="gate-meta gate-avoidable"><span aria-hidden="true">◌</span> ${AVOIDABLE_TEXT[k]}</div>` : '';
+  }
+
+  /** #962: what a merge row's approval also covers (the board's fixed landing profile). The same words as
+   *  ROW_TEXT in src/landing-chain.mjs (a test pins it). Anything else shows nothing. */
+  const FOLLOW_UP_TEXT = {
+    on: 'Approving this also: wait for main\'s CI (test and gate) on the merge commit, fast-forward the live checkout to it, restart the board, read the version back. It stops at the first failure and tells you and Mission Control.',
+    observe: 'The board will read what it would do after this landing (CI, pull, restart) and run none of it: Mission Control still files the restart row.',
+  };
+  /** #993: an app change's push row (observe only). The same words as APP_ROW_TEXT in src/landing-chain.mjs (a test pins it). */
+  const APP_FOLLOW_UP_TEXT = 'The board will read whether this change\'s merge could be released without a second row (every check green on this head, main not moved since Mission Control\'s read, no excluded files) and run none of it: the merge keeps its own row.';
+  function followUpsHtml(f) {
+    const t = f && f.profile === 'board-landing' ? FOLLOW_UP_TEXT[f.mode] : f && f.profile === 'acc-change' && f.mode === 'observe' ? APP_FOLLOW_UP_TEXT : '';
+    return t ? `<div class="gate-meta gate-followups"><span aria-hidden="true">⇢</span> ${t}</div>` : '';
+  }
+
+  /** #963 PR 2a: the words of the recommendation lines (MC's B1, B3). A test holds the page to them. */
+  const REC_TEXT = {
+    advice: 'recommendations are advice; the decision is yours',
+    before: 'written before this ask',
+    unverified: 'a recommendation with an unverified name is on record (not shown)',
+    outside: 'recommendation kept (outside source: not shown here)',
+  };
+  /**
+   * The recommendation lines of a row, from the board's view (`rec` on the task brief: { lines, hidden }). Whose words
+   * come first, then the time, then the quote; each on its own line, apart from the row's text and never inside a
+   * button. One advice line when any is shown. Everything escaped; no links.
+   */
+  function recommendationHtml(rec, esc) {
+    if (!rec || typeof rec !== 'object') return '';
+    const e = typeof esc === 'function' ? esc : (s) => String(s);
+    const lines = (Array.isArray(rec.lines) ? rec.lines : []).filter((l) => l && (l.field === 'agent' || l.field === 'mc') && typeof l.text === 'string');
+    const out = lines.map((l) => {
+      const who = l.field === 'mc' ? 'Mission Control' : String(l.by || 'the owner agent');
+      const at = typeof l.at === 'string' && l.at.length >= 16 ? ` · ${l.at.slice(11, 16)}Z` : '';
+      return `<div class="task-rec"><span class="rec-who">${e(who)} recommends${e(at)}${l.before ? ` · ${REC_TEXT.before}` : ''}:</span> <q>${e(l.text)}</q></div>`;
+    });
+    for (const h of Array.isArray(rec.hidden) ? rec.hidden : []) if (REC_TEXT[h] && (h === 'unverified' || h === 'outside')) out.push(`<div class="task-rec rec-hidden">${REC_TEXT[h]}</div>`);
+    if (lines.length) out.push(`<div class="task-rec rec-advice">${REC_TEXT.advice}</div>`);
+    return out.join('');
+  }
+
   /** A pane answer an agent recorded (SETTINGS.paneAnswers 'confirm'): a line that says who typed it
    *  and that it does not count until the owner confirms it here. '' when none is waiting.
    *  The words are the agent's record of what the owner said — always escaped, never markup. */
@@ -145,6 +194,8 @@
     ${/^(unregistered|headless):/.test(String(g.agent || '')) ? '<div class="gate-meta gate-nowake">this session is not woken after you decide: it runs the same command again itself</div>' : ''}
     ${g.previously ? `<div class="gate-meta gate-again">↻ you approved this exact call at ${esc(String(g.previously.at).slice(11, 16))}Z (${esc(g.previously.gate)}); it expired before it ran</div>` : ''}
     ${nearCopyHtml(g.nearCopy, esc)}
+    ${avoidableHtml(g.avoidable)}
+    ${followUpsHtml(g.followUps)}
     ${dry}
     ${proposalHtml(g.proposal, esc)}
     <div class="task-actions">${o.actions}</div>
@@ -170,7 +221,7 @@
     return `<span class="ws-title" title="cmux workspace">${esc(ws.title)}</span><button class="act act-open-ws" data-open-ws="${esc(agent)}"${res && res.pending ? ' disabled' : ''}>${esc(label)}</button>`;
   }
 
-  const api = { workspaceHtml, nearCopyHtml, nothingWatchedHtml, ARM_MS, CMD_LINES, CMD_CHARS, armClick, decisionOutcome, staleBoot, decisionsState, dockLayout, foldCommand, gateRowHtml, proposalHtml, HEARD_LABELS, heardLabels, armedLabel, decisionBody, CHIP_TEXT, contextTexts, contextChips };
+  const api = { workspaceHtml, nearCopyHtml, avoidableHtml, AVOIDABLE_TEXT, followUpsHtml, FOLLOW_UP_TEXT, recommendationHtml, REC_TEXT, nothingWatchedHtml, ARM_MS, CMD_LINES, CMD_CHARS, armClick, decisionOutcome, staleBoot, decisionsState, dockLayout, foldCommand, gateRowHtml, proposalHtml, HEARD_LABELS, heardLabels, armedLabel, decisionBody, CHIP_TEXT, contextTexts, contextChips };
   root.BoardDecide = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

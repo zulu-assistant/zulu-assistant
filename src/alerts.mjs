@@ -155,9 +155,11 @@ export function workLines(work) {
   return out;
 }
 
-export async function sendDigest(snap, strips, work = null, extra = []) {
+export async function sendDigest(snap, strips, work = null, extra = [], top = []) {
   const lines = [`Fleet: ${snap.counts.ok}/${snap.counts.total} healthy · ` +
     `${snap.counts.agents} active agent session(s)`];
+  // #963: the daily brief's section leads the mail when it is on (src/brief.mjs)
+  if (top?.length) lines.push(...top);
   const reds = snap.jobs.filter((j) => j.status !== 'ok');
   lines.push('', reds.length ? 'NEEDS ATTENTION:' : 'Nothing needs attention. ✔');
   for (const j of reds) lines.push(`  ${j.status.toUpperCase().padEnd(8)} ${j.name} — ${j.detail}`);

@@ -9,6 +9,7 @@
 //   down      critical  — KeepAlive service without a PID / not loaded / container down
 import { JOBS, DOCKER_CONTAINERS, CRON, DISK, MEM, SETTINGS, loadSecrets, CMUX_PRESENT, PROFILE } from './config.mjs';
 import * as collect from './collect.mjs';
+import { runAgeMode, runLimitMs, applyRunAges } from './run-age.mjs';
 import { readStateSync, setupCard } from './setup.mjs';
 import { readStatsSync, repoCards } from './repo-stats.mjs';
 import { driftCard, readStateSync as readDriftSync } from './release-drift.mjs';
@@ -17,6 +18,8 @@ import { relayCard, readStateSync as readRelaySync } from './relay.mjs';
 import { brainCard, readStateSync as readBrainSync } from './brain.mjs';
 import { githubIntakeCard, readStatusSync as readGithubIntakeSync } from './github-intake.mjs';
 import { readingCard, readStateSync as readReadingSync } from './operating-reading.mjs';
+import { repoCard, readStateSync as readRepoWatchSync } from './repo-watch.mjs';
+import { dutiesCard, readStateSync as readDutiesSync } from './mc-duties.mjs';
 import { viewCards, readStateSync as readViewSync } from './view-watch.mjs';
 import { parserWatchCard, readStateSync as readParserWatchSync } from './parser-watch.mjs';
 import { backupCard, newestArchiveSync } from './backup-watch.mjs';
@@ -347,6 +350,9 @@ export async function snapshot() {
   const now = new Date();
   const jobs = [];
   const timeline = [];
+  const runAgeCfg = SETTINGS.runAge || {};
+  const runAgeOn = runAgeMode(runAgeCfg) !== 'off';
+  const runAgeCandidates = [];   // #953: scheduled jobs with a live run, judged after the loop
 
   for (const job of JOBS) {
     const plist = plists.get(job.label);
@@ -413,8 +419,16 @@ export async function snapshot() {
       if (lc.lastExit) { j.status = 'failed'; j.detail = `last exit ${lc.lastExit}`; }
       else { j.status = 'ok'; j.detail = mtime ? `last activity ${ago(mtime)}` : 'loaded'; }
     }
+    if (runAgeOn && lc.pid) {
+      const limitMs = runLimitMs(job, plist, { cfg: runAgeCfg, staleFactor: SETTINGS.staleFactor });
+      if (limitMs) runAgeCandidates.push({ job: j, pid: lc.pid, limitMs });
+    }
     jobs.push(j);
   }
+  const runAge = runAgeOn
+    ? applyRunAges(runAgeCandidates, await collect.getRunAges(runAgeCandidates.map((c) => c.pid)),
+      { mode: runAgeMode(runAgeCfg), at: Date.now() })
+    : null;
 
   for (const p of procs) {
     jobs.push({
@@ -508,6 +522,12 @@ export async function snapshot() {
   // weekly operating reading (SETTINGS.operatingReading): info only, always ok
   const reading = readingCard(readReadingSync(), SETTINGS.operatingReading);
   if (reading) jobs.push(reading);
+  // weekly repo backup check (SETTINGS.repoWatch, #905): amber on unpushed work, no remote or a repo not read; never red
+  const repos = repoCard(readRepoWatchSync(), SETTINGS.repoWatch);
+  if (repos) jobs.push(repos);
+  // Mission Control's duties (#964, SETTINGS.mcDuties): amber on an overdue duty or a lapse; never red
+  const duties = dutiesCard(readDutiesSync(), SETTINGS.mcDuties, now.getTime());
+  if (duties) jobs.push(duties);
   // guardrails (docs/GUARDRAILS.md): pending gates, hook installed, policy health — written by the server each poll
   const gate = gateCard(readGateCardSync(), now.getTime(), setupDoc);
   if (gate) jobs.push(gate);
@@ -524,6 +544,7 @@ export async function snapshot() {
   return {
     at: Date.now(),
     dockerReachable: docker.reachable,
+    ...(runAge ? { runAge } : {}),   // #953: scheduled runs alive past their limit (/api/status)
     jobs,
     timeline: timeline.sort((a, b) => a.at - b.at),
     sessions,

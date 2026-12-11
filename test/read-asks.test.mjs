@@ -41,6 +41,16 @@ test('#787 the ask patterns: the three shapes that waited, and ordinary progress
   for (const s of ['waiting for your go on the restart', 'needs your go', 'awaiting MC', 'for Mission Control to review']) assert.ok(asksForRead(s), s);
 });
 
+test('#975 the wider words: up to three words before read|review|go, and "ready for your|MC|Mission Control"', () => {
+  for (const s of ['Part A local head 27c68e8 for your pre-push review.', 'HEAD for MC\'s final read, not pushed', 'for your second careful re-read',
+    'for Mission Control\'s landing go', 'The head is ready for your pre-push review.', 'ready for MC', 'Ready for Mission Control: branch x.'])
+    assert.ok(asksForRead(s), s);
+  // still not asks: four words in between, other readers, reports
+  for (const s of [...NOT_ASKS, 'for your very own long careful review', 'ready for the owner', 'ready for production on Monday', 'already ready for merge',
+    'for the record, read the log'])
+    assert.ok(!asksForRead(s), s);
+});
+
 test('#787 an unseen ask wakes Mission Control after 10 min, once per comment', () => {
   const t = task(5, { who: 'builder', at: ago(11), text: SHAPES[1] });
   assert.deepEqual(findAsks([task(5, { who: 'builder', at: ago(9), text: SHAPES[1] })], {}, { now: NOW, notAgent }).wake, []);

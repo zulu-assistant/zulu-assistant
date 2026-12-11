@@ -104,7 +104,21 @@
             "push",
             "publish"
           ]
-        }
+        },
+        { "bin": "docker", "when": "containerLifecycle", "exceptTriageRestart": true, "everySession": true },
+        { "bin": "podman", "when": "containerLifecycle", "everySession": true },
+        { "bin": "nerdctl", "when": "containerLifecycle", "everySession": true },
+        { "bin": "docker-compose", "when": "containerLifecycle", "everySession": true }
+      ]
+    },
+    {
+      "id": "container-exec",
+      "label": "Run something inside a production container, or read its environment",
+      "rules": [
+        { "bin": "docker", "when": "containerInside", "everySession": true },
+        { "bin": "podman", "when": "containerInside", "everySession": true },
+        { "bin": "nerdctl", "when": "containerInside", "everySession": true },
+        { "bin": "docker-compose", "when": "containerInside", "everySession": true }
       ]
     },
     {
@@ -484,7 +498,8 @@
       "<live>/src/profile.mjs",
       "<live>/src/completion-packet.mjs",
       "<live>/src/upgrade.mjs",
-      "<live>/src/worktree.mjs"
+      "<live>/src/worktree.mjs",
+      "<live>/src/landing-chain.mjs"
     ],
     "guardGate": [
       "<live>/overlay/config/agents.json",

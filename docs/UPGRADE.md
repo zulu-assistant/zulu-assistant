@@ -3,6 +3,15 @@
 One-click upgrade ships in 1.2.0 (see [VERSIONS.md](VERSIONS.md)), and 1.2.0 is the first release you can upgrade *from* this way; from 1.0.x, upgrade by hand once ([INSTALL.md](INSTALL.md) §7b). From then on an install made by `get.sh` upgrades with one click: the board's **update** card shows **⇧ UPDATE TO vX.Y.Z** when a newer release is out.
 The same steps run from a terminal with `zulu upgrade`.
 
+## Upgrading to 1.5.0
+From 1.4.x, the button (or `zulu upgrade`) is all that is needed. No migration, and no rule you must add. Three things to know:
+
+- **Nothing new is held until you list your production containers.** The container rules ship in the default and example rules files, and with no list they hold nothing. An upgrade never changes your rules file, so to use them copy the `container-exec` class and the four `containerLifecycle` rules of the `deploy` class from `examples/policy.json`, then add `lists.productionContainers` (names) and, for compose stacks, `lists.productionCompose`. The guardrails card says how many shipped rules yours lacks.
+- **A brace group written without spaces is now read as a group** (`{gh pr merge 3}`, which zsh runs), so such a call may now be held; a word that only contains a brace (`{}`, `{a,b}`) no longer ends the command.
+- **The new pieces are off until you add their keys** to your registry: `brief`, `mcDuties`, `runAge`, `repoWatch`, `trackRecord`, `codexPanes`, `landingChain`, and `decidePage.staleHours` / `staleWeekly`. Each key and its values are in `examples/config/jobs.mjs`.
+
+From 1.3.x, read [Upgrading to 1.4.0](#upgrading-to-140) as well.
+
 ## Upgrading to 1.4.0
 From 1.3.x, the button (or `zulu upgrade`) is all that is needed. No rule in your rules file, no migration. Three things to know:
 

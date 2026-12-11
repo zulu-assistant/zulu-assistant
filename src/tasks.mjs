@@ -206,6 +206,9 @@ export function settleApproval(t, { op, actor, iso }) {
 // blocked_on, so reopens and block → unblock waits can be measured. Additive and capped;
 // tasks from before 1.2 simply have none.
 const MAX_HISTORY = 100;
+/** #963 PR 2a: a recommendation is one line of at most REC_MAX characters; the last REC_LOG of them are logged (who, field, when). */
+export const REC_MAX = 300;
+const REC_LOG = 10;
 function recordHistory(prev, t, { op, actor, iso }) {
   const before = (prev.blocked_on || []).join(',');
   const after = (t.blocked_on || []).join(',');
@@ -248,8 +251,10 @@ export function applyPatch(prev, patch, ctx = {}) {
     t.comments.push({ who, at: iso, text: s, ...(extra || {}) });
     t.comments = capComments(t);
   };
+  // #989: the board files and lifts its own parked-pane block from its own process (ctx.parkedBoard, never a PATCH)
+  const parkedBoard = actor === 'board' && ctx.parkedBoard === true && (op === 'block' || op === 'unblock');
   const ownerOnly = () => {
-    if (t.owner && t.owner !== actor && !isMC)
+    if (t.owner && t.owner !== actor && !isMC && !parkedBoard)
       throw new MeshError(403, `task #${t.id} is owned by ${t.owner} — only the owner (or mission-control) can do "${op}"`);
   };
 
@@ -261,7 +266,8 @@ export function applyPatch(prev, patch, ctx = {}) {
   // a closed task still takes the one gate event that only takes standing away: an approval that ran out
   // unused is marked expired wherever it sits (#498), so it cannot be presented later
   // …and the two that only report what a released call did (#627, Codex): it may report back after the task closed
-  const expiring = op === 'gate_event' && ['expired', 'ran', 'not_seen'].includes(patch.event);
+  // …and a landing's follow-up receipt (#962): the task often closes right after its merge
+  const expiring = op === 'gate_event' && ['expired', 'ran', 'not_seen', 'followup'].includes(patch.event);
   if (TERMINAL.has(t.status) && !expiring &&!['comment', 'reopen', 'record_decision', 'set_requester', 'request_confirm', 'answer'].includes(op))
     throw new MeshError(409, `task #${t.id} is ${t.status}`);
 
@@ -296,7 +302,9 @@ export function applyPatch(prev, patch, ctx = {}) {
     }
     case 'comment':
       if (!String(patch.text ?? '').trim()) bad('comment needs text');
-      comment(patch.text);
+      // #975 (V6): a pre-read comment is the board's own, from its own process (ctx.prereadBoard, never a PATCH);
+      // anyone else who declares the kind gets an ordinary comment
+      comment(patch.text, actor, patch.kind === 'preread' && ctx.prereadBoard === true && actor === 'board' ? { kind: 'preread' } : null);
       if (patch.wake) {
         for (const n of [t.owner, standingRequester(t)]) if (n && n !== actor && !human(n)) wake.add(n);
         wakeKind = 'comment';
@@ -517,10 +525,11 @@ export function applyPatch(prev, patch, ctx = {}) {
     }
     case 'gate_withdraw': {
       // #786 B: the agent a pending row was filed for says the call is not needed. Never a decision:
-      // the owner's board, Mission Control, the intake, a headless or unregistered session cannot do it,
-      // and nothing is released, minted or woken. A later run of the same call files a new row.
+      // the owner's board, the intake, a headless or unregistered session cannot do it, and nothing is
+      // released, minted or woken. A later run of the same call files a new row. Pick 3 (12-06, the owner's
+      // yes): Mission Control withdraws a row filed for ITSELF; a row filed for any other agent stays refused.
       if (ctx.decider || ctx.intake) throw new MeshError(403, `a gate row is withdrawn by the agent it was filed for, not decided: ${OWNER.name} declines it on the board`);
-      if (isMC) throw new MeshError(403, 'Mission Control does not withdraw rows: the agent the row was filed for does, or the owner declines it');
+      if (isMC && (t.gates || []).find((x) => x.id === String(patch.gate ?? ''))?.agent !== actor) throw new MeshError(403, 'Mission Control does not withdraw rows filed for another agent: the agent the row was filed for does, or the owner declines it');
       if (!registered(actor) || human(actor)) throw new MeshError(403, `"${actor}" cannot withdraw a gate row: only the registered agent it was filed for can`);
       if (TERMINAL.has(t.status)) throw new MeshError(409, `task #${t.id} is ${t.status}: nothing to withdraw`);
       const g = withdrawGate(t, { gate: String(patch.gate ?? ''), reason: cleanText(patch.reason ?? patch.text ?? '', 'reason') }, { iso, by: actor });
@@ -543,6 +552,11 @@ export function applyPatch(prev, patch, ctx = {}) {
       if (patch.event === 'rerun_declined') comment(`GATE ${g.id} re-attempted after it was declined`, 'gate', { gate: { id: g.id, event: 'rerun_declined' } });
       // #627 (Codex): what the released call did
       if (patch.event === 'ran') comment(`GATE ${g.id} ran ${g.ran_at.slice(11, 19)}Z (seen in the call's own result${g.ran_late ? ', after "no run seen"' : ''})`, 'gate', { gate: { id: g.id, event: 'ran' } });
+      if (patch.event === 'followup') {
+        const f = g.followups[g.followups.length - 1];
+        comment(`GATE ${g.id} landing ${f.would ? 'reading (observe, nothing run)' : 'step'} ${f.step}: ${f.ok ? 'ok' : 'STOPPED'} — ${f.detail}`, 'board', { gate: { id: g.id, event: 'followup' } });
+        if (!f.ok) events.push(`task #${t.id} GATE ${g.id} landing ${f.would ? 'reading' : 'chain'} stopped at ${f.step}`);
+      }
       if (patch.event === 'not_seen') {
         comment(`GATE ${g.id} released ${String(g.executed_at).slice(11, 16)}Z, no run seen in ${RUN_SEEN_MINUTES} min (a no at the Codex prompt, or the call ended without a result). Nothing is retried; a late result is still recorded.`, 'gate', { gate: { id: g.id, event: 'not_seen' } });
         events.push(`task #${t.id} GATE ${g.id}: released, no run seen in ${RUN_SEEN_MINUTES} min`);
@@ -649,12 +663,46 @@ export function applyPatch(prev, patch, ctx = {}) {
     case 'link':
       t.links = { ...t.links, ...cleanLinks(patch.links) };
       break;
+    case 'recommend': {                        // #963 PR 2a: the owner agent's or Mission Control's one-line advice on the row
+      // The FIELD is the board's choice from the (proven) caller, never the request's: the task's owner agent writes
+      // `agent`, Mission Control writes `mc`. Nobody else (another agent, the owner's token, the intake, the board).
+      if (ctx.decider) throw new MeshError(403, `the owner decides on the board; a recommendation is for the owner agent or mission-control`);
+      const field = isMC ? 'mc' : t.owner && actor === t.owner ? 'agent' : null;
+      if (!field || actor === 'board') throw new MeshError(403, `only the task's owner agent (${t.owner || 'none'}) or mission-control recommends on task #${t.id}`);
+      const raw = String(patch.text ?? '');
+      if (/[\u0000-\u001f\u007f]/.test(raw.trim())) bad('a recommendation is one line of plain text');
+      const text = cleanText(raw, 'recommendation', REC_MAX);
+      if (!text) bad('recommend needs text');
+      // B1: a caller the board could not prove (names observed) is kept on record and never shown on a row
+      const unv = ctx.recommendUnverified ? { unverified: String(ctx.recommendUnverified.why || 'not proven').slice(0, 160) } : {};
+      const r = { ...(t.recommendation || {}) };
+      r[field] = { by: actor, at: iso, text, ...unv };
+      r.log = [...(r.log || []), { at: iso, by: actor, field, ...(unv.unverified ? { unverified: true } : {}) }].slice(-REC_LOG);
+      t.recommendation = r;
+      events.push(`task #${t.id}: ${actor} recommends (${field === 'mc' ? 'Mission Control' : 'owner agent'})${unv.unverified ? ', name not verified: kept on record, not shown' : ''}`);
+      break;
+    }
     case 'test_stamp': {                       // a test run the ledger CLI observed (task.sh test N -- <command>)
       ownerOnly();
       let s;
       try { s = cleanStamp(patch.stamp, now); } catch (why) { bad(String(why)); }
       cleanText(s.command, 'stamp.command');   // the secret-text refusal
       t.test_stamps = addStamp(t.test_stamps, s);
+      break;
+    }
+    case 'mc_read': {                          // #993 A1: Mission Control's machine-readable read of exactly one head
+      // Only Mission Control (a proven name where names are enforced); never the owner's token, the intake, the board or
+      // the agent whose change it is. A record: no status, no wake. The app profile is offered only for a head stamped here.
+      // MC's 994 note: a REQUIRED verdict, accepted or sent_back. The app profile goes only to a head whose newest stamp
+      // is accepted; a sent_back stamp is a record (#994 counts "sent back by Mission Control" from these).
+      if (ctx.decider || ctx.intake || !isMC || actor === 'board') throw new MeshError(403, 'only mission-control records a read stamp (task.sh mc-read N <head> --base <main sha> --verdict accepted|sent_back)');
+      const head = String(patch.head || '').toLowerCase(); const base = String(patch.base || '').toLowerCase();
+      const verdict = String(patch.verdict || '');
+      if (!['accepted', 'sent_back'].includes(verdict)) bad('mc_read needs a verdict: accepted or sent_back (--verdict)');
+      if (!/^[0-9a-f]{40}$/.test(head)) bad('mc_read needs the full 40-character head it read');
+      if (!/^[0-9a-f]{40}$/.test(base)) bad('mc_read needs the full 40-character main it read the head against (--base)');
+      t.mc_reads = [...(t.mc_reads || []), { head, base, verdict, at: iso, by: actor }].slice(-20);
+      comment(`Mission Control read head ${head.slice(0, 7)} against main ${base.slice(0, 7)}: ${verdict === 'accepted' ? 'accepted' : 'sent back'} (a read stamp, not a decision)`, 'board');
       break;
     }
     case 'close': {
@@ -749,17 +797,33 @@ export function applyPatch(prev, patch, ctx = {}) {
       events.push(`task #${t.id} reopened by ${actor}`);
       break;
     default:
-      bad(`unknown op "${op}" (claim|start|assign|comment|block|unblock|answer|plan|request_approval|record_decision|gate_decide|gate_record|gate_withdraw|proposal_reject|revoke_go|set_requester|request_confirm|checklist|link|test_stamp|close|cancel|reopen)`);
+      bad(`unknown op "${op}" (claim|start|assign|comment|block|unblock|answer|plan|request_approval|record_decision|gate_decide|gate_record|gate_withdraw|proposal_reject|revoke_go|set_requester|request_confirm|checklist|link|test_stamp|mc_read|recommend|close|cancel|reopen)`);
   }
   // a pending gate keeps the task waiting on the owner, whatever op moved its status (#421: an
   // unblock restored in_progress and g2 #408 left WAITING ON YOU for 10 hours). Blocked stays
   // blocked (its gates still list); the gate decision itself settles via settleAfterGates.
+  // #963 PR 2a (MC's B3, B4): a recommendation touches nothing but its own field. No status, block, approval or gate
+  // settling, no history entry, and no updated_at (the headline task, the WORK order, the row's age and the decide
+  // page's order do not move for it).
+  if (op === 'recommend') {
+    wake.delete(actor);
+    return { task: t, events, wake: [], notifyMC, wakeKind: null, note, noteBoard, wakeRef, packet };
+  }
   if (['open', 'claimed', 'in_progress'].includes(t.status) && pendingGates(t).length) {
     t.status = 'needs_approval';
     if (!t.blocked_on.includes(OWNER.id)) { t.blocked_on.push(OWNER.id); t.gate_wait = true; }
   }
   if (settleApproval(t, { op, actor, iso })) comment(`approval request settled as ${t.approval.decision} (task moved on by "${op}" without a recorded decision — record the real one with task.sh approved-in-pane)`);
+  // #962 D1: a landing row's profile, mode and digest marker are fixed at filing; no write ever changes them afterwards
+  for (const pg of prev.gates || []) {
+    const ng = (t.gates || []).find((x) => x.id === pg.id);
+    if (!ng) continue;
+    if (JSON.stringify(pg.followUps ?? null) !== JSON.stringify(ng.followUps ?? null) || (pg.digestV ?? null) !== (ng.digestV ?? null))
+      throw new MeshError(409, `gate ${pg.id}: its follow-up profile and mode are fixed at filing`);
+  }
   recordHistory(prev, t, { op, actor, iso });
+  // a recommendation is advice for the open question; a closed task keeps none (MC's read: dropped at done or cancelled)
+  if (TERMINAL.has(t.status) && t.recommendation) delete t.recommendation;
   t.updated_at = iso;
   wake.delete(actor);
   return { task: t, events, wake: [...wake], notifyMC, wakeKind: wake.size ? wakeKind : null, note, noteBoard, wakeRef, packet };
@@ -865,6 +929,52 @@ export function matches(task, { owner, status, requester } = {}) {
   return true;
 }
 
+/**
+ * When a blocked task's current wait began (#906): the time of the last history step that moved it INTO blocked
+ * (from another status), so a comment or a later re-block does not reset the age the owner sees. A task with no such
+ * step (older than 1.2's history) has none, and the strip falls back to its last update as before. Pure.
+ */
+export function blockedSince(t) {
+  if (t?.status !== 'blocked') return null;
+  const h = t.history || [];
+  for (let i = h.length - 1; i >= 0; i--) {
+    if (h[i].status === 'blocked' && h[i].from && h[i].from !== 'blocked') return h[i].at || null;
+  }
+  return null;
+}
+
+/**
+ * #963 PR 2a: the newest thing the task asks the owner now (a pending gate's filing, the approval ask, the step that
+ * put it in blocked on the owner), or null. A recommendation older than it was "written before this ask" (pure).
+ */
+export function askAt(t) {
+  const at = [];
+  for (const g of pendingGates(t)) if (g.requested_at) at.push(g.requested_at);
+  if (t.status === 'needs_approval' && t.approval && !t.approval.decision && t.approval.requested_at) at.push(t.approval.requested_at);
+  if (t.status === 'blocked' && (t.blocked_on || []).some((x) => typeof x === 'string' && isOwner(x))) at.push(blockedSince(t) || t.updated_at);
+  const ms = at.map((x) => Date.parse(x)).filter(Number.isFinite);
+  return ms.length ? new Date(Math.max(...ms)).toISOString() : null;
+}
+/**
+ * #963 PR 2a: what a row may show of a task's recommendations (pure). Shown: the owner agent's and Mission Control's
+ * own lines, proven names only. Never shown: a line whose name the board could not prove (B1) and anything on an
+ * outside-source task (its text could quote the requester); the row says one is on record. → null | { lines, hidden }
+ */
+export function recommendationView(t) {
+  const r = t?.recommendation;
+  if (!r) return null;
+  const ask = askAt(t);
+  const lines = []; const hidden = [];
+  for (const field of ['agent', 'mc']) {
+    const x = r[field];
+    if (!x) continue;
+    if (x.unverified) { hidden.push('unverified'); continue; }
+    if (outsideTask(t)) { hidden.push('outside'); continue; }
+    lines.push({ field, by: x.by, at: x.at, text: x.text, before: Boolean(ask && Date.parse(x.at) < Date.parse(ask)) });
+  }
+  return lines.length || hidden.length ? { lines, hidden: [...new Set(hidden)] } : null;
+}
+
 /** Compact view for the board payload, triage and the digest. */
 export function summarize(tasks, now = Date.now()) {
   const brief = (t) => {
@@ -879,6 +989,8 @@ export function summarize(tasks, now = Date.now()) {
       ...(t.evidence ? { evidence: packetBrief(t.evidence) } : {}),
       ageH: Math.round((now - Date.parse(t.created_at)) / 36e5 * 10) / 10,
       updated_at: t.updated_at,
+      ...(blockedSince(t) ? { blocked_since: blockedSince(t) } : {}),
+      ...(recommendationView(t) ? { rec: recommendationView(t) } : {}),
       last: last ? `${last.who}: ${last.text.split('\n')[0].slice(0, 140)}` : '',
     };
   };
@@ -951,6 +1063,8 @@ export function createLedger(dir) {
   return {
     /** fn(task, { op, gate, decider, gateSystem }) after every update, awaited inside the write. */
     subscribe(fn) { subscribers.push(fn); },
+    /** #962 PR 2 (MC's A2): resolves when every write queued so far is on disk (and its subscribers told). Reads only. */
+    idle() { return chain.then(() => {}, () => {}); },
     async list(filter = {}) {
       const all = [...(await load()).values()].filter((t) => matches(t, filter));
       return all.sort((a, b) => a.id - b.id);

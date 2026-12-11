@@ -26,9 +26,26 @@
 // table). The difference matters at the decision door: `unknown` must never lock the owner out,
 // while `gone` is something a browser or a command line that waits for its answer never is.
 //
+// A Gemini session (#639) has no cmux session map and runs as `node`, so it was always `local`. It is
+// named only as a LAST step, when no Claude or Codex session (mapped or by its program) is in the
+// chain: the topmost process that runs exactly the Gemini CLI's entry file (resolved once at start;
+// none = the step is off and says so) with no Node option but the CLI's own heap size, on the command
+// line or in NODE_OPTIONS (a preload would run other code in it), under the cmux app, whose start
+// environment names a workspace
+// that the directory lists as a live Gemini agent (never Mission Control), and whose folder is that
+// agent's folder. Every Gemini process in the chain must name the same workspace. It only adds: a
+// chain that was `local` either stays `local` (now with `agentAncestor`, which the decision door
+// refuses) or is named as that one agent.
+// LIMIT, said plainly: nothing the board reads binds the process to its PANE. The workspace comes from
+// the process's own start environment and the folder from the process, as for the `env` basis of
+// Claude and Codex. A session that can open a pane under the cmux app and start the real Gemini entry
+// there, with a planted workspace id, in that agent's folder, is named as that Gemini agent. (cmux's
+// session record carries no pid or tty, and `cmux tree` shows no tty on 0.65.2.)
+//
 // Everything here is pure except createCallerEvidence, which takes its runners as arguments.
 import os from 'node:os';
 import path from 'node:path';
+import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 
 // ── addresses ───────────────────────────────────────────────────────────────
@@ -152,6 +169,95 @@ const base = (comm) => path.basename(String(comm || ''));
 /** Does this process look like an agent session by its program name? (a hint, never a name)
  *  The command-line programs, exactly: the desktop apps named "Claude" / "Codex" are not sessions. */
 export const looksLikeAgent = (comm) => /^(claude|codex)$/.test(base(comm));
+
+// ── Gemini sessions (#639) ──────────────────────────────────────────────────
+/** A Node program by its file name (node, nodejs, node22 …): the only program a Gemini session runs as. */
+export const isNodeProgram = (comm) => /^node(js)?(\d[\d.]*)?$/.test(base(comm));
+
+/**
+ * Does this process run exactly the Gemini CLI's entry? `args` = `ps -o args=` (argv joined by
+ * spaces), `comm` = the program's full path, `spellings` = the absolute paths that name the entry (the
+ * `gemini` link the board found on its PATH and the file it resolves to). After argv[0] only the Node
+ * options the CLI itself uses when it starts again (`GEMINI_NODE_OPTION`: the heap size, seen on
+ * 0.70.0) may come before the script, and the script must be one of the spellings, whole. Any other
+ * option (a preload: --require, -r, --import, --loader, --inspect …, in any spelling) = no match: other
+ * code could run in that process. The word "gemini" anywhere else, a copy, another link or a relative
+ * path never matches either. No name, never a guess.
+ */
+export const GEMINI_NODE_OPTION = /^--max[-_]old[-_]space[-_]size=\d+$/;
+export function geminiArgsMatch(args, comm, spellings) {
+  if (!isNodeProgram(comm) || !Array.isArray(spellings) || !spellings.length) return false;
+  const a = String(args || '');
+  let rest = a.startsWith(`${comm} `) ? a.slice(comm.length + 1) : a.replace(/^\S+\s*/, '');
+  while (rest.startsWith('-')) {
+    const word = /^\S+/.exec(rest)[0];
+    if (!GEMINI_NODE_OPTION.test(word)) return false;
+    rest = rest.slice(word.length).replace(/^\s+/, '');
+  }
+  return spellings.some((s) => path.isAbsolute(s) && (rest === s || rest.startsWith(`${s} `)));
+}
+
+/**
+ * The start environment's NODE_OPTIONS (`ps -E` text): may other code run in this Node process? Every
+ * NODE_OPTIONS= in the text is read (a program argument could spell a harmless one first), and each
+ * may hold only the CLI's own heap option (the CLI puts it there on a single-file restart). Anything
+ * else = true. No NODE_OPTIONS = false.
+ */
+export function nodeOptionsLoadCode(psEnvText) {
+  const t = String(psEnvText || '');
+  for (const m of t.matchAll(/(?:^|\s)NODE_OPTIONS=(.*?)(?=\s[A-Za-z_][A-Za-z0-9_]*=|$)/gs)) {
+    const words = m[1].trim().replace(/^["']|["']$/g, '').split(/\s+/).filter(Boolean);
+    if (words.some((w) => !GEMINI_NODE_OPTION.test(w))) return true;
+  }
+  return false;
+}
+
+/**
+ * Where the Gemini CLI's entry is, once, at start: `configured` (SETTINGS.callerEvidence.geminiEntry)
+ * or the first `gemini` on the board's PATH, resolved to its real file.
+ * → { on: true, spellings, entry } | { on: false, why }. Never a guess: not found = off.
+ */
+export function resolveGeminiEntry({ configured, pathEnv = process.env.PATH || '', fsx = fs } = {}) {
+  const real = (p) => { try { const r = fsx.realpathSync(p); return fsx.statSync(r).isFile() ? r : null; } catch { return null; } };
+  if (configured === false) return { on: false, why: 'switched off (callerEvidence.geminiEntry: false)' };
+  if (configured != null) {
+    const c = String(configured);
+    if (!path.isAbsolute(c)) return { on: false, why: `callerEvidence.geminiEntry is not an absolute path (${c.slice(0, 120)})` };
+    const r = real(c);
+    return r ? { on: true, entry: r, spellings: [...new Set([c, r])] } : { on: false, why: `callerEvidence.geminiEntry does not resolve to a file (${c.slice(0, 120)})` };
+  }
+  for (const dir of String(pathEnv).split(':')) {
+    if (!dir || !path.isAbsolute(dir)) continue;
+    const link = path.join(dir, 'gemini');
+    const r = real(link);
+    if (r) return { on: true, entry: r, spellings: [...new Set([link, r])] };
+  }
+  return { on: false, why: 'no gemini on the board\'s PATH' };
+}
+
+/**
+ * The directory's live Gemini agents → Map workspace id (lower case) → { name, repo }. Never Mission
+ * Control (a proven Gemini name has its own standing only), never a closed entry, never an entry
+ * without a workspace or a folder.
+ */
+export function geminiDirectory(dir) {
+  const m = new Map();
+  for (const a of Array.isArray(dir) ? dir : []) {
+    if (a?.vendor !== 'gemini' || a.status === 'closed' || a.kind === 'mission-control' || !a.workspaceId || !a.name || !a.repo) continue;
+    m.set(String(a.workspaceId).toLowerCase(), { name: String(a.name), repo: String(a.repo) });
+  }
+  return m;
+}
+
+/** `lsof -a -p <pid> -d cwd -Fn` → the process's folder (absolute), or null. */
+export const cwdInLsof = (text) => /^n(\/.*)$/m.exec(String(text || ''))?.[1] || null;
+
+/** Two folders the same? Both already real paths; letter case ignored where the disk ignores it. */
+export const samePath = (a, b, ignoreCase = process.platform === 'darwin' || process.platform === 'win32') => {
+  if (!a || !b) return false;
+  const x = path.resolve(a).replace(/\/+$/, ''); const y = path.resolve(b).replace(/\/+$/, '');
+  return ignoreCase ? x.toLowerCase() === y.toLowerCase() : x === y;
+};
 /** Is this the cmux app's own process? Only the app in an Applications folder: a program that is
  *  merely NAMED cmux, somewhere else, is not it. */
 export const isCmuxApp = (comm) => {
@@ -188,11 +294,14 @@ export function isBrowserProcess(exe, apps = DEFAULT_BROWSERS) {
  *   { kind: 'board' } | { kind: 'job', name } | { kind: 'local' }
  *   plus agentAncestor (an agent session is somewhere behind the call), underCmux, and why.
  */
-export function resolveChain(chain, { sessions = new Map(), envOf = () => undefined, jobs = new Map(), boardPid = process.pid } = {}) {
+export function resolveChain(chain, { sessions = new Map(), envOf = () => undefined, jobs = new Map(), boardPid = process.pid, gemini = null } = {}) {
   const underCmux = chain.some((l) => isCmuxApp(l.comm));
   // a mapped session counts only while it is the SAME process (start time within 2 s)
   const mapped = (l) => { const s = sessions.get(l.pid); return s && (!s.start || l.start == null || Math.abs(l.start - s.start) <= 2) ? s : null; };
-  const agentAncestor = chain.some((l) => mapped(l) || looksLikeAgent(l.comm));
+  // gemini.pids: pid → { ws, cwd } for the links that run exactly the Gemini entry (#639); it only adds
+  const geminiLinks = gemini?.pids ? chain.filter((l) => gemini.pids.has(l.pid)) : [];
+  const otherAgent = chain.some((l) => mapped(l) || looksLikeAgent(l.comm));
+  const agentAncestor = otherAgent || geminiLinks.length > 0;
   const topDown = [...chain].reverse();
   if (chain.some((l) => l.pid === boardPid)) return { kind: 'board', agentAncestor, underCmux, why: 'a child of the board process' };
   const jobOf = (l) => {
@@ -224,6 +333,22 @@ export function resolveChain(chain, { sessions = new Map(), envOf = () => undefi
       if (env) return { kind: 'agent', workspaceId: env, sessionPid: l.pid, vendor: /codex/i.test(base(l.comm)) ? 'codex' : 'claude', basis: 'env', agentAncestor: true, underCmux, why: 'the topmost agent process under cmux (its start environment; no session-map entry)' };
       break;   // the topmost one decides; a lower one could carry a planted variable
     }
+  }
+  // Gemini (#639): only when no Claude or Codex session is in the chain at all, so it can never take a
+  // chain from one. The topmost Gemini process decides; every Gemini process in the chain (the CLI
+  // starts itself again as a child) must name the same workspace. Not bound to the pane: see the header.
+  if (geminiLinks.length && !otherAgent) {
+    const no = (why) => ({ kind: 'local', agentAncestor: true, underCmux, why: `a Gemini process is behind the call, but ${why}` });
+    if (!underCmux) return no('it does not run under the cmux app');
+    const top = [...geminiLinks].reverse()[0];
+    const info = gemini.pids.get(top.pid) || {};
+    if (!info.ws) return no(info.ws === null ? 'its start environment names no workspace' : 'its start environment could not be read');
+    if (geminiLinks.some((l) => (gemini.pids.get(l.pid) || {}).preload !== false)) return no('its start environment\'s NODE_OPTIONS may load other code into it');
+    if (geminiLinks.some((l) => (gemini.pids.get(l.pid) || {}).ws !== info.ws)) return no('the Gemini processes in the chain name different workspaces');
+    const a = gemini.agents?.get(info.ws);
+    if (!a) return no(`no live Gemini agent in the directory has workspace ${info.ws.slice(0, 8)}`);
+    if (!info.cwd || !a.repoReal || !samePath(info.cwd, a.repoReal)) return no(`its folder is not ${a.name}'s folder`);
+    return { kind: 'agent', workspaceId: info.ws, sessionPid: top.pid, vendor: 'gemini', name: a.name, basis: 'gemini-env', agentAncestor: true, underCmux, why: 'a Gemini session (its program, start environment and folder, checked against the directory; not bound to the pane)' };
   }
   return { kind: 'local', agentAncestor, underCmux, why: agentAncestor ? 'an agent process is behind the call, but no session could be named' : 'no agent session in the process chain' };
 }
@@ -341,11 +466,29 @@ const sh = (cmd, args, timeout) => new Promise((resolve) => {
  *   unknown   the lookup could not run, or took longer than `budgetMs` in all (each step has its
  *             own `timeoutMs`; the budget is what a waiting hook or page can count on)
  */
-export function createCallerEvidence({ readSessions = async () => ({}), jobs = {}, browsers = DEFAULT_BROWSERS, run = sh, now = () => Date.now(), boardPid = process.pid, timeoutMs = 2000, budgetMs = 3000, interfaces = () => os.networkInterfaces() } = {}) {
+export function createCallerEvidence({ readSessions = async () => ({}), jobs = {}, browsers = DEFAULT_BROWSERS, run = sh, now = () => Date.now(), boardPid = process.pid, timeoutMs = 2000, budgetMs = 3000, interfaces = () => os.networkInterfaces(), gemini = { on: false, why: 'not set up' }, geminiAgents = async () => new Map(), realpath = (p) => fs.promises.realpath(p) } = {}) {
   let table = null; let tableAt = 0;
   const envCache = new Map();      // `${pid}@${start}` → workspace id | null
+  const preloadCache = new Map();  // `${pid}@${start}` → its NODE_OPTIONS may load other code (#639)
   const jobCache = new Map();      // label → { pid, at }
-  const stats = { lookups: 0, failed: 0, gone: 0, lastError: null };
+  const argsCache = new Map();     // `${pid}@${start}` → runs the Gemini entry (true | false)
+  const cwdCache = new Map();      // `${pid}@${start}` → its folder (real path) | null
+  // gemini: resolveGeminiEntry's answer, read once at start (#639). Off = never a guess; the reading says why.
+  const stats = { lookups: 0, failed: 0, gone: 0, lastError: null, gemini: gemini?.on ? { on: true, entry: gemini.entry } : { on: false, why: gemini?.why || 'not set up' } };
+  const keep = (m, k, v) => { if (m.size > 500) m.clear(); m.set(k, v); return v; };
+  async function runsGemini(link) {
+    const key = `${link.pid}@${link.start}`;
+    if (argsCache.has(key)) return argsCache.get(key);
+    const r = await run('ps', ['-ww', '-o', 'args=', '-p', String(link.pid)], timeoutMs);
+    return keep(argsCache, key, geminiArgsMatch(r.out.trim(), link.comm, gemini.spellings));
+  }
+  async function cwdOf(link) {
+    const key = `${link.pid}@${link.start}`;
+    if (cwdCache.has(key)) return cwdCache.get(key);
+    const r = await run('lsof', ['-a', '-p', String(link.pid), '-d', 'cwd', '-Fn'], timeoutMs);
+    const n = cwdInLsof(r.out);
+    return keep(cwdCache, key, n ? await realpath(n).catch(() => null) : null);
+  }
   // did the program end by itself, or was it cut short / never started? (a cut-short listing proves nothing)
   const cutShort = (err) => Boolean(err && (err.killed || err.signal || err.code === 'ENOENT' || err.code === 'ETIMEDOUT'));
 
@@ -361,10 +504,13 @@ export function createCallerEvidence({ readSessions = async () => ({}), jobs = {
     if (envCache.has(key)) return envCache.get(key);
     const r = await run('ps', ['-E', '-o', 'command=', '-p', String(link.pid)], timeoutMs);
     const ws = workspaceInEnv(r.out);
-    if (envCache.size > 500) envCache.clear();
+    if (envCache.size > 500) { envCache.clear(); preloadCache.clear(); }
     envCache.set(key, ws);
+    preloadCache.set(key, nodeOptionsLoadCode(r.out));   // read from the same text (#639)
     return ws;
   }
+  // its start environment's NODE_OPTIONS may load other code (#639): true when unread too (fail safe)
+  const preloads = async (link) => { await envFor(link); return preloadCache.get(`${link.pid}@${link.start}`) !== false; };
   // A running job's pid is kept 30 s with the start time it had then; "not running" is never kept: a
   // job that starts right after a lookup and calls the board is named on its first call (#643). A kept
   // pid names a process only while its start time matches (resolveChain, 2 s), so a pid the system
@@ -421,7 +567,22 @@ export function createCallerEvidence({ readSessions = async () => ({}), jobs = {
     // read the start environment only where the resolution will ask for it
     const envs = new Map();
     for (const l of chain) if (sessions.has(l.pid) || looksLikeAgent(l.comm)) envs.set(l.pid, await envFor(l));
-    const res = resolveChain(chain, { sessions, envOf: (pid) => envs.get(pid), jobs: await jobPids(t), boardPid });
+    // Gemini (#639): read only for Node links, only when the entry was found at start, and the
+    // directory, folder and environment only for links that run that entry
+    let geminiIn = null;
+    if (gemini?.on) {
+      const pids = new Map();
+      for (const l of chain) {
+        if (!isNodeProgram(l.comm) || !(await runsGemini(l))) continue;
+        pids.set(l.pid, { ws: await envFor(l), preload: await preloads(l), cwd: await cwdOf(l) });
+      }
+      if (pids.size) {
+        const agents = new Map();
+        for (const [ws, a] of await geminiAgents()) agents.set(ws, { ...a, repoReal: await realpath(a.repo.replace(/^~(?=\/|$)/, os.homedir())).catch(() => null) });
+        geminiIn = { pids, agents };
+      }
+    }
+    const res = resolveChain(chain, { sessions, envOf: (pid) => envs.get(pid), jobs: await jobPids(t), boardPid, gemini: geminiIn });
     const exe = chain[0].comm;
     return { ...res, pid: owner.pid, exe, browser: isBrowserProcess(exe, browsers), ms: now() - t0 };
   }
@@ -452,7 +613,9 @@ export function callerSettings(cfg) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
   const mode = ['observe', 'on'].includes(c.mode) ? c.mode : 'off';
   const tw = c.tripwire === true ? 'agent' : ['agent', 'browser'].includes(c.tripwire) ? c.tripwire : false;
-  return { mode, tripwire: tw, browsers: Array.isArray(c.browsers) && c.browsers.length ? c.browsers.map(String) : DEFAULT_BROWSERS, jobs: c.jobs && typeof c.jobs === 'object' ? c.jobs : {} };
+  // geminiEntry (#639): absent = the first gemini on the board's PATH; false = off; a path = that file
+  const geminiEntry = c.geminiEntry === false ? false : typeof c.geminiEntry === 'string' ? c.geminiEntry : undefined;
+  return { mode, tripwire: tw, browsers: Array.isArray(c.browsers) && c.browsers.length ? c.browsers.map(String) : DEFAULT_BROWSERS, jobs: c.jobs && typeof c.jobs === 'object' ? c.jobs : {}, ...(geminiEntry === undefined ? {} : { geminiEntry }) };
 }
 
 /**

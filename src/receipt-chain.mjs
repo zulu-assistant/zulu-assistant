@@ -36,7 +36,16 @@ const sha = (s) => createHash('sha256').update(s).digest('hex');
 // (attempts, re-runs, the restart note) change without a decision and are left out.
 const FIELDS = ['id', 'cls', 'cmdHash', 'agent', 'requested_at', 'status', 'decision', 'decided_by', 'decided_at', 'via', 'recorded_by', 'expires_at', 'executed_at'];
 export function gateDigest(taskId, g) {
-  return sha(JSON.stringify([Number(taskId), ...FIELDS.map((k) => g?.[k] ?? null)]));
+  // #962: a landing's follow-up step joins the digest only on a gate that has one, so every older gate's digest is
+  // unchanged and each follow-up receipt is its own line
+  // #962 (the digest PR): a gate filed with digestV 2 also has its follow-up profile and mode in the digest. Every gate
+  // without the marker (all gates filed before) keeps its digest byte for byte.
+  // #993: an app profile's binding (repo, branch, read head, read base) is in it too; a board landing's digest is unchanged
+  // ('acc-change' is that profile's id, a name only, kept as first written)
+  const app = g?.digestV === 2 && g.followUps?.profile === 'acc-change'
+    ? [g.followUps.repo ?? null, g.followUps.branch ?? null, g.followUps.head ?? null, g.followUps.base ?? null] : [];
+  return sha(JSON.stringify([Number(taskId), ...FIELDS.map((k) => g?.[k] ?? null), ...(g?.followup_step ? [g.followup_step] : []),
+    ...(g?.digestV === 2 ? ['v2', g.followUps?.profile ?? null, g.followUps?.mode ?? null, ...app] : [])]));
 }
 /** The event name for a gate whose digest changed (from its status; `was` = the status recorded before). */
 export function eventOf(g, was) {
@@ -44,6 +53,8 @@ export function eventOf(g, was) {
   // found after an upgrade) is never named an approval
   if (was == null) return g.status === 'pending' ? 'requested' : g.status === 'approved' ? (g.via === 'standing' ? 'auto-approved' : 'approved') : g.status;
   if (g.status === 'approved') return g.via === 'standing' ? 'auto-approved' : 'approved';
+  // #962: released before and released now = a landing follow-up step (never an approval)
+  if (g.status === 'executed' && was === 'executed' && g.followup_step) return `followup ${g.followup_step}`;
   if (g.status === 'executed') return 'released';
   return g.status;                                   // declined, expired, disputed, or a status a later version adds
 }
@@ -83,11 +94,14 @@ export function createReceiptChain({ file, now = () => Date.now(), mode = 'on' }
   function note(l) {
     if (l.event === 'started' || l.gate == null) return;            // the chain's own first line: no gate
     const k = key(l.task, l.gate);
+    const first = !index.has(k);
     const e = index.get(k) || { approvedSeq: null, released: false };
     e.digest = l.digest; e.status = l.status ?? e.status; e.seq = l.seq;
+    // #962 D1: the mode the chain saw at filing is kept from the gate's FIRST line only; nothing later moves it
+    if (first && l.v === 2) { e.v2 = true; e.profile = l.profile ?? null; e.mode = l.mode ?? null; }
     if (l.event === OUTSIDE) { e.flagged = true; e.approvedSeq = null; e.released = false; index.set(k, e); return; }
     // an approval counts only when the line's status says approved: the event name alone is not enough
-    if ((l.event === 'approved' || l.event === 'auto-approved') && l.status === 'approved') { e.approvedSeq = l.seq; e.released = false; }
+    if ((l.event === 'approved' || l.event === 'auto-approved') && l.status === 'approved') { e.approvedSeq = l.seq; e.approvedEvent = l.event; e.released = false; }
     else if (e.approvedSeq != null && l.event !== 'requested') e.released = true;   // released, expired, declined, disputed: the approval is spent
     index.set(k, e);
   }
@@ -169,8 +183,15 @@ export function createReceiptChain({ file, now = () => Date.now(), mode = 'on' }
           // time after the start (a decision just taken, or an edit made to look like one: decided() tells).
           if (!e && startedAt && g.requested_at && g.requested_at < startedAt && g.status !== 'pending'
             && !(approval && g.decided_at && g.decided_at >= startedAt)) continue;
-          const event = approval && !decided(g) ? OUTSIDE : eventOf(g, e?.status);
-          out.push(await write({ task: task.id, gate: g.id, event, status: g.status, digest: d }));
+          // #962 D1: a covered gate whose profile or mode is not what the chain saw at filing, or whose marker is gone,
+          // and a gate the chain knew WITHOUT the marker that now carries it, were changed outside the board: flagged,
+          // never an ordinary line that would take the change in
+          const modeMoved = e && (e.v2
+            ? g.digestV !== 2 || (g.followUps?.profile ?? null) !== e.profile || (g.followUps?.mode ?? null) !== e.mode
+            : g.digestV === 2);
+          const event = modeMoved || (approval && !decided(g)) ? OUTSIDE : eventOf(g, e?.status);
+          const v2 = g.digestV === 2 ? { v: 2, profile: g.followUps?.profile ?? null, mode: g.followUps?.mode ?? null } : {};
+          out.push(await write({ task: task.id, gate: g.id, event, status: g.status, digest: d, ...v2 }));
         }
       } catch (e) { error = { at: new Date(now()).toISOString(), message: e.message }; }
       return out;
@@ -226,9 +247,25 @@ export function createReceiptChain({ file, now = () => Date.now(), mode = 'on' }
   return {
     mode, file, load, record, approvalFor, verify,
     head: () => ({ ...head }),
+    /** #994: the chain's lines as parsed records, for the track record (reads only; null when the file is unreadable). */
+    async lines() { const text = await readFile(file, 'utf8').catch(() => null); return text == null ? null : readChain(text).lines; },
     noteDispute() { disputed += 1; },
     /** Gates whose record was changed to approved outside a decision: [{ task, gate }] (the card shows them red). */
     flagged: () => [...index.entries()].filter(([, e]) => e.flagged).map(([k]) => ({ task: Number(k.split(':')[0]), gate: k.split(':')[1] })),
+    /**
+     * #962 PR 2 (MC's A2): wait for every line queued so far, then say whether any is still held in memory (a failed
+     * append). Reads only; the landing chain calls it before the board ends itself.
+     */
+    async settled() { await queue; return { unwritten: unwritten.length, error, head: { ...head } }; },
+    /**
+     * #962 PR 2 (MC's P1): the last approval line the chain holds for a gate, spent or not: { seq, event } where event
+     * is 'approved' (a decision: the owner's, or a recorded answer the ledger took) or 'auto-approved' (a program go);
+     * null when none, or when the gate was flagged changed outside a decision after it. Reads only.
+     */
+    approvalLine(task, gate) {
+      const e = index.get(key(task, gate));
+      return e && e.approvedSeq != null && !e.flagged ? { seq: e.approvedSeq, event: e.approvedEvent || null } : null;
+    },
     /** For the card: { mode, lines, error (a failed append), unwritten, breaks (found at load), disputed (since start) }. */
     status: () => ({ mode, lines: head.seq, error, unwritten: unwritten.length, breaks: loadBreaks.length, disputed, unreadable }),
   };

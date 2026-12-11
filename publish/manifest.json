@@ -7,6 +7,8 @@
     "src/loop-lanes.mjs",
     "test/backoffice.test.mjs",
     "test/loop-lanes.test.mjs",
+    "src/preread.mjs",
+    "test/preread.test.mjs",
     "examples/config/BACKOFFICE.md",
     "examples/config/backoffice.json",
     "system/launchd/backoffice.plist.tmpl"
@@ -28,6 +30,8 @@
     "scripts/bootstrap.sh",
     "scripts/ci-cost.mjs",
     "scripts/operating-reading.mjs",
+    "scripts/repo-watch.mjs",
+    "scripts/start-check.mjs",
     "scripts/chat-intake.mjs",
     "scripts/github-intake.mjs",
     "scripts/chat-intake.sh",
@@ -102,6 +106,8 @@
     "system/cmux/checkpoints/**",
     "scripts/messages-*.sh",
     "scripts/loop-*",
+    "scripts/preread.mjs",
+    "scripts/preread-reading.mjs",
     "scripts/backoffice-*",
     ".gitignore",
     ".github/workflows/ci.yml"

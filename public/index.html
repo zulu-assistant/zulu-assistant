@@ -44,6 +44,11 @@
   <div class="decisions-fold" id="decisions-fold"></div>
 </section>
 
+<!-- daily brief (#963, ?brief=1): what landed and ran, the fleet, the numbers; the decide list below it -->
+<section class="brief-page hidden" id="brief-page" aria-label="daily brief">
+  <h2><span class="glyph">☰</span> BRIEF <span class="feed-src" id="brief-header"></span></h2>
+  <div class="brief-list" id="brief-list"></div>
+</section>
 <!-- daily decision page (#788, ?decide=1): the same items ordered by the cost of waiting, the same buttons -->
 <section class="decide-page hidden" id="decide-page" aria-label="daily decision page">
   <h2><span class="glyph">⛨</span> DECIDE <span class="feed-src" id="decide-header"></span></h2>
@@ -124,6 +129,7 @@
 
 <script src="attention.js"></script>
 <script src="decide-page.js"></script>
+<script src="brief-page.js"></script>
 <script src="decide.js"></script>
 <script src="app.js"></script>
 </body>

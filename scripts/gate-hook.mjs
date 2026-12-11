@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { classify, isShellTool, isEnforced, checkMode, mcpParts, mcpAllowKey, MCP_UNLISTED, DEFAULT_POLICY } from '../src/gates.mjs';
+import { classify, isShellTool, isEnforced, checkMode, mcpParts, mcpAllowKey, MCP_UNLISTED, DEFAULT_POLICY, everySessionHold } from '../src/gates.mjs';
 import { parseProcTable, chainOf, looksLikeAgent, workspaceInEnv } from '../src/caller.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -148,11 +148,14 @@ export function localVerdict(input, { root = ROOT, home = os.homedir(), sessionW
   }
   if (policy.mode === 'off' || policy.mode === 'observe') return { verdict: 'clear', why: `mode ${policy.mode}` };
   const agent = localAgent(sessionWs === undefined ? input.workspaceId : sessionWs, { root });
-  if (agent && !isEnforced(policy, agent)) return { verdict: 'clear', why: `${agent} is observed` };
   const git = (cwd, args) => { try { return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null; } catch { return null; } };
   const command = Array.isArray(input.command) ? input.command.join(' ') : String(input.command ?? '');
   const tool = isShellTool(input.tool) ? 'Bash' : input.tool;
-  const r = classify({ tool, command, filePath: input.filePath, cwd: input.cwd, ...(input.folderUnread ? { folderUnread: true } : {}), mcpServer: input.mcpServer, workspaceId: input.workspaceId }, policy, { home, boardRoot: root, git, repoRoot: (d) => git(d, ['rev-parse', '--show-toplevel']) });
+  const call = { tool, command, filePath: input.filePath, cwd: input.cwd, ...(input.folderUnread ? { folderUnread: true } : {}), mcpServer: input.mcpServer, workspaceId: input.workspaceId };
+  const cctx = { home, boardRoot: root, git, repoRoot: (d) => git(d, ['rev-parse', '--show-toplevel']) };
+  // #981 part 2: an observed agent is held only by a rule marked everySession, read against those rules alone (MC's E1)
+  if (agent && !isEnforced(policy, agent)) return everySessionHold(call, policy, cctx) || { verdict: 'clear', why: `${agent} is observed` };
+  const r = classify(call, policy, cctx);
   // An MCP tool that reads as a read by its name, while the board cannot be asked: the board's list of
   // seen tools is what pins a tool to the source it was first seen from, and that list is not here. Its
   // allow file is: one line per tool and source the board lets pass. With the MCP check at enforce, a

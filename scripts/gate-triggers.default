@@ -3,6 +3,10 @@
 (^|[^[:alnum:]_.-])vercel([^[:alnum:]_-]|$)
 (^|[^[:alnum:]_.-])launchctl([^[:alnum:]_-]|$)(.*[^[:alnum:]_.-])?(bootstrap|bootout|load|unload|enable|disable|kickstart)([^[:alnum:]_-]|$)
 (^|[^[:alnum:]_.-])shopify([^[:alnum:]_-]|$)(.*[^[:alnum:]_.-])?(deploy|push|publish)([^[:alnum:]_-]|$)
+(^|[^[:alnum:]_.-])docker([^[:alnum:]_-]|$)
+(^|[^[:alnum:]_.-])podman([^[:alnum:]_-]|$)
+(^|[^[:alnum:]_.-])nerdctl([^[:alnum:]_-]|$)
+(^|[^[:alnum:]_.-])docker-compose([^[:alnum:]_-]|$)
 (^|[^[:alnum:]_.-])launchctl([^[:alnum:]_-]|$)(.*[^[:alnum:]_.-])?(bootstrap|bootout|load|unload|enable|disable)([^[:alnum:]_-]|$)
 (^|[^[:alnum:]_.-])claude([^[:alnum:]_-]|$).*(-p|--print|--setting|--bare|permission)
 (CLAUDE_CONFIG_DIR|CODEX_HOME|HOME|XDG_CONFIG_HOME)=.*(^|[^[:alnum:]_.-])claude([^[:alnum:]_-]|$)
@@ -120,6 +124,7 @@ cat[[:space:]]+[^[:space:]]*bootstrap\.sh[[:space:]]*[)]
 (^|[^[:alnum:]_.-])completion-packet\.mjs([^[:alnum:]_-]|$)
 (^|[^[:alnum:]_.-])upgrade\.mjs([^[:alnum:]_-]|$)
 (^|[^[:alnum:]_.-])worktree\.mjs([^[:alnum:]_-]|$)
+(^|[^[:alnum:]_.-])landing-chain\.mjs([^[:alnum:]_-]|$)
 (^|[^[:alnum:]_.-])agents\.json([^[:alnum:]_-]|$)
 (^|[^[:alnum:]_.-])local\.env([^[:alnum:]_-]|$)
 data/tasks

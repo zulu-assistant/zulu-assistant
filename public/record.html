@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Track record · %%BRAND%%</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  /* #994: counts only, read-only; depth drawn with light only */
+  body.tr { padding: 16px 16px 40px; max-width: 1100px; margin: 0 auto; font-size: 12px; }
+  .tr header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
+  .tr h1 { font-size: 15px; letter-spacing: .2em; }
+  .tr h2 { font-size: 12px; letter-spacing: .16em; color: var(--ink-2); margin: 18px 0 6px; }
+  .tr a, .tr button { color: var(--ink-2); background: none; border: 1px solid var(--card-edge); border-radius: 3px; padding: 2px 8px; cursor: pointer; font: inherit; }
+  .tr button[aria-pressed="true"] { color: var(--ink-bright); border-color: var(--accent); }
+  #tr-meta, .tr-note { color: var(--ink-3); font-size: 10px; letter-spacing: .06em; }
+  .tr-wrap { overflow-x: auto; }
+  .tr table { border-collapse: collapse; width: 100%; }
+  .tr th, .tr td { padding: 3px 6px; border-bottom: 1px solid var(--card-edge); text-align: right; white-space: nowrap; }
+  .tr th:first-child, .tr td:first-child, .tr th.l, .tr td.l { text-align: left; }
+  .tr th { color: var(--ink-2); font-weight: normal; letter-spacing: .06em; }
+  .tr td.pair { color: var(--ink-bright); }
+</style>
+</head>
+<body class="tr">
+<header>
+  <h1>TRACK RECORD</h1>
+  <div><button type="button" data-days="30" aria-pressed="true">30 days</button> <button type="button" data-days="90" aria-pressed="false">90 days</button> <a href="/">board</a></div>
+</header>
+<div id="tr-meta">reading…</div>
+<p class="tr-note">Counts only, from the ledger and the receipt chain. Nothing here decides, approves or suggests anything; "owner changed" and "sent back by Mission Control" stand side by side; "may be a fix" is a guess, never a failure.</p>
+<h2>BY CLASS AND SHAPE</h2>
+<div class="tr-wrap"><table id="tr-classes"></table></div>
+<h2>PRIVATE-REPO MERGES BY REPOSITORY (hosted checks)</h2>
+<div class="tr-wrap"><table id="tr-repos"></table></div>
+<h2>BY AGENT AND CLASS</h2>
+<div class="tr-wrap"><table id="tr-agents"></table></div>
+<script src="/record.js"></script>
+</body>
+</html>

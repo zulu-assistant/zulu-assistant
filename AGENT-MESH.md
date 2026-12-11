@@ -432,6 +432,15 @@ queued for chat threads).
     a failure; after 3 the board stops (`compact failed`) and tells Mission
     Control. Every action is a ticker line and a board comment on the focus task.
     State is in `data/context-state.json`. `observe` writes only "would …" ticker lines.
+  - **Every engine:** Claude Code and Codex follow the sequence above (Codex reads `/compact`; its rollout's
+    `compacted` event is followed by a fresh `token_count`). **Gemini CLI is messages only:** it compresses its own
+    history at half its model's limit, so the save is asked at 40% and the board never types a command into a
+    Gemini pane; when the session file shows the compression (one `$patch` that removes every earlier message, and
+    no token line until the next turn), the gauge reads `compacted` and the board sends the resume. Per engine,
+    `contextAutopilot.engines.<vendor>` overrides `warnPct`, `compactPct`, `forcePct` or `compact: 'never'`.
+    A compaction the agent did itself after the warn (Gemini's own, or Claude Code's auto-compact) also gets the
+    resume. `continuity: { <name>: false }` = the agent still updates and re-reads the repo's state file, but
+    only its own task comment counts as its save (for two agents that share one repo's file). Gemini sessions stay outside Guardrails.
   After a compaction the gauge is an estimate (`compacted · est`) until the
   session's next turn — so a just-compacted resident drops out of the red band
   immediately.
